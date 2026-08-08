@@ -1,0 +1,7 @@
+ai.json
+.env
+*.log
+*.gx
+venv/
+.venv/
+__*
