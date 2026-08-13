@@ -5,3 +5,9 @@ ai.json
 venv/
 .venv/
 __*
+
+# Go build artifacts
+ais_server
+*.exe
+*.test
+*.out
