@@ -19,9 +19,12 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o ais_server .
 # This keeps the final image at ~15-20 MB total.
 FROM scratch
 
+# Set working directory — ai.json and .env are expected here at runtime
+WORKDIR /app
+
 # Copy the compiled binary from the build stage
-COPY --from=builder /app/ais_server /ais_server
+COPY --from=builder /app/ais_server /app/ais_server
 
 EXPOSE 8000
 
-ENTRYPOINT ["/ais_server"]
+ENTRYPOINT ["/app/ais_server"]
