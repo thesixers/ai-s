@@ -1,13 +1,21 @@
-# Don't send these to the Docker build context
-.git
+# ── Secrets (NEVER bake these into the image) ──────────────────────────────────
 .env
-venv/
-.venv/
-__pycache__/
-*.py
-*.log
-*.gx
+ai.json
+
+# ── Git ─────────────────────────────────────────────────────────────────────────
+.git
+.gitignore
+
+# ── Docker meta-files (no need to copy themselves) ──────────────────────────────
+Dockerfile
+.dockerignore
+
+# ── Pre-built local binaries (Docker builds its own inside the builder stage) ───
 ais_server
 *.exe
 *.test
 *.out
+
+# ── Scratch / temp files ─────────────────────────────────────────────────────────
+*.gx
+*.log

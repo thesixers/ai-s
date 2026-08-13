@@ -22,11 +22,6 @@ FROM scratch
 # Copy the compiled binary from the build stage
 COPY --from=builder /app/ais_server /ais_server
 
-# Copy the model/provider config file
-# Note: ai.json and .env should be mounted at runtime via docker run -v or secrets,
-# not baked into the image. These COPY lines are a fallback for local testing.
-COPY --from=builder /app/ai.json /ai.json
-
 EXPOSE 8000
 
 ENTRYPOINT ["/ais_server"]
