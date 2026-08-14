@@ -62,12 +62,14 @@ func (c *CohereProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://api.cohere.com/v2/chat",
 			map[string]string{"Authorization": "Bearer " + apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			if statusCode == 429 {
@@ -79,7 +81,7 @@ func (c *CohereProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 			return nil, err
 		}
 
-		return buildCohereResult(result, responseType), nil
+		return buildCohereResult(result, responseType, elapsed), nil
 	}
 
 	return nil, fmt.Errorf("cohere: all %d key(s) rate-limited — last error: %w", len(c.keys), lastErr)
@@ -93,17 +95,14 @@ func (c *CohereProvider) ReleaseSlot()                      { c.BaseProvider.Rel
 func (c *CohereProvider) Name() string                      { return c.BaseProvider.Name() }
 
 // buildCohereResult parses Cohere's nested content block structure.
-// Cohere wraps the text response inside message.content[].text, which differs from OpenAI.
-func buildCohereResult(data map[string]interface{}, responseType string) map[string]interface{} {
+func buildCohereResult(data map[string]interface{}, responseType string, completionTime float64) map[string]interface{} {
 	content := ""
 
 	if message, ok := data["message"].(map[string]interface{}); ok {
 		switch contentVal := message["content"].(type) {
 		case string:
-			// Sometimes it's a plain string
 			content = contentVal
 		case []interface{}:
-			// Usually it's a list of typed content blocks
 			for _, block := range contentVal {
 				if b, ok := block.(map[string]interface{}); ok {
 					if b["type"] == "text" {
@@ -124,7 +123,7 @@ func buildCohereResult(data map[string]interface{}, responseType string) map[str
 		"content":  content,
 		"model":    safeString(data, "model"),
 		"created":  data["created"],
-		"usage":    data["usage"],
+		"usage":    NormalizeUsage(data["usage"], completionTime),
 		"res_type": responseType,
 		"provider": "cohere",
 	}

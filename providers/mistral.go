@@ -62,12 +62,14 @@ func (m *MistralProvider) Execute(ctx context.Context, prompt interface{}, maxTo
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://api.mistral.ai/v1/chat/completions",
 			map[string]string{"Authorization": "Bearer " + apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			if statusCode == 429 {
@@ -79,7 +81,7 @@ func (m *MistralProvider) Execute(ctx context.Context, prompt interface{}, maxTo
 			return nil, err
 		}
 
-		return buildOpenAIResult(result, responseType, "mistral"), nil
+		return buildOpenAIResult(result, responseType, "mistral", elapsed), nil
 	}
 
 	return nil, fmt.Errorf("mistral: all %d key(s) rate-limited — last error: %w", len(m.keys), lastErr)

@@ -61,12 +61,14 @@ func (d *DeepSeekProvider) Execute(ctx context.Context, prompt interface{}, maxT
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://api.deepseek.com/chat/completions",
 			map[string]string{"Authorization": "Bearer " + apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			if statusCode == 429 {
@@ -78,7 +80,7 @@ func (d *DeepSeekProvider) Execute(ctx context.Context, prompt interface{}, maxT
 			return nil, err
 		}
 
-		return buildOpenAIResult(result, responseType, "deepseek"), nil
+		return buildOpenAIResult(result, responseType, "deepseek", elapsed), nil
 	}
 
 	return nil, fmt.Errorf("deepseek: all %d key(s) rate-limited — last error: %w", len(d.keys), lastErr)

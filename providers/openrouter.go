@@ -64,36 +64,34 @@ func (o *OpenRouterProvider) Execute(ctx context.Context, prompt interface{}, ma
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://openrouter.ai/api/v1/chat/completions",
 			map[string]string{"Authorization": "Bearer " + apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			errStr := strings.ToLower(err.Error())
 
-			// Credit exhaustion — disable this key for 24 hours
 			if statusCode == 402 || isOpenRouterCreditError(errStr) {
 				lastErr = err
 				o.MarkRateLimited(keyIdx, 24*time.Hour)
 				log.Printf("[openrouter] key[%d] credit exhausted — marked unavailable for 24h", keyIdx)
 				continue
 			}
-
-			// Regular rate-limit — back off for 60 seconds
 			if statusCode == 429 || isRateLimitError(errStr) {
 				lastErr = err
 				o.MarkRateLimited(keyIdx, 60*time.Second)
 				time.Sleep(2 * time.Second)
 				continue
 			}
-
 			return nil, err
 		}
 
-		return buildOpenAIResult(result, responseType, "openrouter"), nil
+		return buildOpenAIResult(result, responseType, "openrouter", elapsed), nil
 	}
 
 	return nil, fmt.Errorf("openrouter: all %d key(s) unavailable — last error: %w", len(o.keys), lastErr)

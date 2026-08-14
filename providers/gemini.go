@@ -70,12 +70,14 @@ func (g *GeminiProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://generativelanguage.googleapis.com/v1beta/interactions",
 			map[string]string{"x-goog-api-key": apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			errStr := strings.ToLower(err.Error())
@@ -88,7 +90,7 @@ func (g *GeminiProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 			return nil, err
 		}
 
-		return buildGeminiResult(result, responseType), nil
+		return buildGeminiResult(result, responseType, elapsed), nil
 	}
 
 	return nil, fmt.Errorf("gemini: all %d key(s) rate-limited — last error: %w", len(g.keys), lastErr)
@@ -122,7 +124,7 @@ func geminiFormatPrompt(prompt interface{}) string {
 }
 
 // buildGeminiResult extracts fields from Gemini's response (uses "output_text" instead of "choices").
-func buildGeminiResult(data map[string]interface{}, responseType string) map[string]interface{} {
+func buildGeminiResult(data map[string]interface{}, responseType string, completionTime float64) map[string]interface{} {
 	content := ""
 	if v, ok := data["output_text"].(string); ok {
 		content = v
@@ -136,7 +138,7 @@ func buildGeminiResult(data map[string]interface{}, responseType string) map[str
 		"content":  content,
 		"model":    safeString(data, "model"),
 		"created":  data["created"],
-		"usage":    data["usage"],
+		"usage":    NormalizeUsage(data["usage"], completionTime),
 		"res_type": responseType,
 		"provider": "gemini",
 	}

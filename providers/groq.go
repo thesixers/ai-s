@@ -66,12 +66,14 @@ func (g *GroqProvider) Execute(ctx context.Context, prompt interface{}, maxToken
 		}
 
 		var result map[string]interface{}
+		start := time.Now()
 		statusCode, err := PostJSON(ctx,
 			"https://api.groq.com/openai/v1/chat/completions",
 			map[string]string{"Authorization": "Bearer " + apiKey},
 			payload,
 			&result,
 		)
+		elapsed := time.Since(start).Seconds()
 
 		if err != nil {
 			if statusCode == 429 {
@@ -84,7 +86,7 @@ func (g *GroqProvider) Execute(ctx context.Context, prompt interface{}, maxToken
 			return nil, err // Surface genuine errors immediately
 		}
 
-		return buildOpenAIResult(result, responseType, "groq"), nil
+		return buildOpenAIResult(result, responseType, "groq", elapsed), nil
 	}
 
 	return nil, fmt.Errorf("groq: all %d key(s) rate-limited — last error: %w", len(g.keys), lastErr)
@@ -134,7 +136,7 @@ func normalizeMessages(prompt interface{}) []interface{} {
 }
 
 // buildOpenAIResult extracts the standard fields from an OpenAI-compatible chat completion response.
-func buildOpenAIResult(data map[string]interface{}, responseType, providerName string) map[string]interface{} {
+func buildOpenAIResult(data map[string]interface{}, responseType, providerName string, completionTime float64) map[string]interface{} {
 	content := ""
 
 	if choices, ok := data["choices"].([]interface{}); ok && len(choices) > 0 {
@@ -156,7 +158,7 @@ func buildOpenAIResult(data map[string]interface{}, responseType, providerName s
 		"content":  content,
 		"model":    safeString(data, "model"),
 		"created":  data["created"],
-		"usage":    data["usage"],
+		"usage":    NormalizeUsage(data["usage"], completionTime),
 		"res_type": responseType,
 		"provider": providerName,
 	}
