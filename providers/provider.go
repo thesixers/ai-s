@@ -28,6 +28,7 @@ type ProviderConfig struct {
 type Provider interface {
 	Name() string
 	HasSpace() bool
+	SupportsTaskType(taskType string) bool
 	Execute(ctx context.Context, prompt interface{}, maxToken, minToken *int, taskType, responseType string) (map[string]interface{}, error)
 	GetStatus() map[string]interface{}
 	AcquireSlot() bool
@@ -36,18 +37,20 @@ type Provider interface {
 
 // BaseProvider handles key rotation, concurrency limits, and rate limit backoffs.
 type BaseProvider struct {
-	name            string
-	keys            []string
-	maxConcurrency  int
-	activeRequests  int32    // atomic counter of running requests
-	keyIndex        uint32   // atomic index for round-robin rotation
-	rateLimitedMap  sync.Map // keyIndex (int) -> time.Time (rate limited until)
-	models          map[string]string // taskType -> modelName
+	name                string
+	keys                []string
+	maxConcurrency      int
+	activeRequests      int32    // atomic counter of running requests
+	keyIndex            uint32   // atomic index for round-robin rotation
+	rateLimitedMap      sync.Map // keyIndex (int) -> time.Time (rate limited until)
+	models              map[string]string // taskType -> modelName
+	configuredTaskTypes map[string]bool   // task types explicitly set in ai.json (not just defaults)
 }
 
 // NewBaseProvider initializes base concurrency limits, model name mappings, and key rotation.
 func NewBaseProvider(name string, config ProviderConfig, defaults map[string]string, maxConcurrency int, preferField string) *BaseProvider {
 	models := make(map[string]string)
+	configuredTaskTypes := make(map[string]bool)
 	for _, t := range []string{"text", "coding"} {
 		models[t] = defaults[t] // default fallback
 		if list, ok := config.Models[t]; ok && len(list) > 0 {
@@ -65,15 +68,17 @@ func NewBaseProvider(name string, config ProviderConfig, defaults map[string]str
 			}
 			if val != "" {
 				models[t] = val
+				configuredTaskTypes[t] = true // explicitly set from ai.json
 			}
 		}
 	}
 
 	return &BaseProvider{
-		name:           name,
-		keys:           config.APIKeys,
-		maxConcurrency: maxConcurrency,
-		models:         models,
+		name:                name,
+		keys:                config.APIKeys,
+		maxConcurrency:      maxConcurrency,
+		models:              models,
+		configuredTaskTypes: configuredTaskTypes,
 	}
 }
 
@@ -185,6 +190,13 @@ func (p *BaseProvider) GetModel(taskType string) string {
 		return name
 	}
 	return p.models["text"]
+}
+
+// SupportsTaskType returns true if a model was explicitly configured for this task type in ai.json.
+// This is used by the scheduler to avoid routing jobs to providers that only have a hardcoded fallback.
+func (p *BaseProvider) SupportsTaskType(taskType string) bool {
+	_, ok := p.configuredTaskTypes[taskType]
+	return ok
 }
 
 // Client is a shared, reuseable HTTP client with connection pooling enabled.

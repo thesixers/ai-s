@@ -102,6 +102,11 @@ func (g *GroqProvider) HasSpace() bool {
 	return g.BaseProvider.HasSpace()
 }
 
+// SupportsTaskType implements Provider and delegates to BaseProvider.
+func (g *GroqProvider) SupportsTaskType(t string) bool {
+	return g.BaseProvider.SupportsTaskType(t)
+}
+
 // AcquireSlot implements Provider and delegates to BaseProvider.
 func (g *GroqProvider) AcquireSlot() bool {
 	return g.BaseProvider.AcquireSlot()

@@ -88,6 +88,7 @@ func (d *DeepSeekProvider) Execute(ctx context.Context, prompt interface{}, maxT
 
 func (d *DeepSeekProvider) GetStatus() map[string]interface{} { return d.BaseProvider.GetStatus() }
 func (d *DeepSeekProvider) HasSpace() bool                    { return d.BaseProvider.HasSpace() }
+func (d *DeepSeekProvider) SupportsTaskType(t string) bool    { return d.BaseProvider.SupportsTaskType(t) }
 func (d *DeepSeekProvider) AcquireSlot() bool                 { return d.BaseProvider.AcquireSlot() }
 func (d *DeepSeekProvider) ReleaseSlot()                      { d.BaseProvider.ReleaseSlot() }
 func (d *DeepSeekProvider) Name() string                      { return d.BaseProvider.Name() }

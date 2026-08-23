@@ -98,6 +98,7 @@ func (g *GeminiProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 
 func (g *GeminiProvider) GetStatus() map[string]interface{} { return g.BaseProvider.GetStatus() }
 func (g *GeminiProvider) HasSpace() bool                    { return g.BaseProvider.HasSpace() }
+func (g *GeminiProvider) SupportsTaskType(t string) bool    { return g.BaseProvider.SupportsTaskType(t) }
 func (g *GeminiProvider) AcquireSlot() bool                 { return g.BaseProvider.AcquireSlot() }
 func (g *GeminiProvider) ReleaseSlot()                      { g.BaseProvider.ReleaseSlot() }
 func (g *GeminiProvider) Name() string                      { return g.BaseProvider.Name() }

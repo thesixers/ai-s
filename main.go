@@ -17,7 +17,7 @@ import (
 
 const (
 	configFile     = "ai.json"
-	listenAddr     = ":8000"
+	listenAddr     = ":8001"
 	jobTTL         = 15 * time.Minute // how long completed/failed jobs are kept in memory
 	cleanupEvery   = 1 * time.Minute  // how often the cleanup goroutine runs
 	slotsPerKeyDefault = 2            // concurrent requests per API key (default)

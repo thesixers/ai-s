@@ -90,6 +90,7 @@ func (c *CohereProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 // GetStatus, HasSpace, AcquireSlot, ReleaseSlot, Name delegate to BaseProvider.
 func (c *CohereProvider) GetStatus() map[string]interface{} { return c.BaseProvider.GetStatus() }
 func (c *CohereProvider) HasSpace() bool                    { return c.BaseProvider.HasSpace() }
+func (c *CohereProvider) SupportsTaskType(t string) bool    { return c.BaseProvider.SupportsTaskType(t) }
 func (c *CohereProvider) AcquireSlot() bool                 { return c.BaseProvider.AcquireSlot() }
 func (c *CohereProvider) ReleaseSlot()                      { c.BaseProvider.ReleaseSlot() }
 func (c *CohereProvider) Name() string                      { return c.BaseProvider.Name() }

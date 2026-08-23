@@ -89,6 +89,7 @@ func (m *MistralProvider) Execute(ctx context.Context, prompt interface{}, maxTo
 
 func (m *MistralProvider) GetStatus() map[string]interface{} { return m.BaseProvider.GetStatus() }
 func (m *MistralProvider) HasSpace() bool                    { return m.BaseProvider.HasSpace() }
+func (m *MistralProvider) SupportsTaskType(t string) bool    { return m.BaseProvider.SupportsTaskType(t) }
 func (m *MistralProvider) AcquireSlot() bool                 { return m.BaseProvider.AcquireSlot() }
 func (m *MistralProvider) ReleaseSlot()                      { m.BaseProvider.ReleaseSlot() }
 func (m *MistralProvider) Name() string                      { return m.BaseProvider.Name() }

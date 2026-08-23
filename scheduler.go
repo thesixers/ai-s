@@ -191,11 +191,12 @@ func (s *Scheduler) Run(db *JobDB) {
 // pickProvider selects the best available provider for the job.
 // It first tries untried providers with weighted random selection.
 // Falls back to any provider with space if all have been tried.
+// Only providers that support the job's task type are considered.
 func (s *Scheduler) pickProvider(job *Job) string {
-	// Collect untried providers that have available concurrency slots
+	// Collect untried providers that have available concurrency slots AND support this task type
 	var untried []string
 	for name, p := range s.providers {
-		if !job.TriedProvs[name] && p.HasSpace() {
+		if !job.TriedProvs[name] && p.HasSpace() && p.SupportsTaskType(job.TaskType) {
 			untried = append(untried, name)
 		}
 	}
@@ -207,7 +208,7 @@ func (s *Scheduler) pickProvider(job *Job) string {
 	// All untried providers are at capacity — try any with space, preferring untried ones
 	var available []string
 	for name, p := range s.providers {
-		if p.HasSpace() {
+		if p.HasSpace() && p.SupportsTaskType(job.TaskType) {
 			available = append(available, name)
 		}
 	}

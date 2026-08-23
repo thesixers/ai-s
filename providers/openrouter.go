@@ -99,6 +99,7 @@ func (o *OpenRouterProvider) Execute(ctx context.Context, prompt interface{}, ma
 
 func (o *OpenRouterProvider) GetStatus() map[string]interface{} { return o.BaseProvider.GetStatus() }
 func (o *OpenRouterProvider) HasSpace() bool                    { return o.BaseProvider.HasSpace() }
+func (o *OpenRouterProvider) SupportsTaskType(t string) bool    { return o.BaseProvider.SupportsTaskType(t) }
 func (o *OpenRouterProvider) AcquireSlot() bool                 { return o.BaseProvider.AcquireSlot() }
 func (o *OpenRouterProvider) ReleaseSlot()                      { o.BaseProvider.ReleaseSlot() }
 func (o *OpenRouterProvider) Name() string                      { return o.BaseProvider.Name() }
