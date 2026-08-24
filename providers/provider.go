@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -249,37 +248,4 @@ func PostJSON(ctx context.Context, url string, headers map[string]string, payloa
 	}
 
 	return resp.StatusCode, nil
-}
-
-// stripOuterCodeFence removes a leading ```json or ``` fence and its matching
-// closing ``` ONLY when the content starts with one. This preserves any code
-// blocks that appear inside the response body.
-func stripOuterCodeFence(content string) string {
-	trimmed := strings.TrimSpace(content)
-
-	// Determine which opening fence is present (prefer the more specific one).
-	var after string
-	switch {
-	case strings.HasPrefix(trimmed, "```json"):
-		after = strings.TrimPrefix(trimmed, "```json")
-	case strings.HasPrefix(trimmed, "```"):
-		after = strings.TrimPrefix(trimmed, "```")
-	default:
-		// No outer fence – return as-is.
-		return content
-	}
-
-	// Strip the optional language specifier / newline right after the opening fence.
-	after = strings.TrimLeft(after, " \t")
-	if strings.HasPrefix(after, "\n") {
-		after = after[1:]
-	}
-
-	// Remove the closing fence only if it is the final non-whitespace token.
-	after = strings.TrimSpace(after)
-	if strings.HasSuffix(after, "```") {
-		after = strings.TrimSpace(after[:len(after)-3])
-	}
-
-	return after
 }

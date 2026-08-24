@@ -131,9 +131,6 @@ func buildGeminiResult(data map[string]interface{}, responseType string, complet
 		content = v
 	}
 
-	// Strip markdown code fences only when the response is wrapped in one.
-	content = stripOuterCodeFence(content)
-
 
 	return map[string]interface{}{
 		"id":       safeString(data, "id"),
