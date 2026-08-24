@@ -3,7 +3,6 @@ package providers
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -154,9 +153,9 @@ func buildOpenAIResult(data map[string]interface{}, responseType, providerName s
 		}
 	}
 
-	// Strip markdown code fences that some models wrap JSON in
-	content = strings.ReplaceAll(content, "```json", "")
-	content = strings.ReplaceAll(content, "```", "")
+	// Strip markdown code fences only when the response is wrapped in one.
+	content = stripOuterCodeFence(content)
+
 
 	return map[string]interface{}{
 		"id":       safeString(data, "id"),

@@ -3,7 +3,6 @@ package providers
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -116,8 +115,9 @@ func buildCohereResult(data map[string]interface{}, responseType string, complet
 		}
 	}
 
-	content = strings.ReplaceAll(content, "```json", "")
-	content = strings.ReplaceAll(content, "```", "")
+	// Strip markdown code fences only when the response is wrapped in one.
+	content = stripOuterCodeFence(content)
+
 
 	return map[string]interface{}{
 		"id":       safeString(data, "id"),
