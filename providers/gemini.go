@@ -112,11 +112,21 @@ func geminiFormatPrompt(prompt interface{}) string {
 	case []interface{}:
 		parts := make([]string, 0, len(v))
 		for _, msg := range v {
-			if m, ok := msg.(map[string]interface{}); ok {
-				role := strings.ToUpper(fmt.Sprintf("%v", m["role"]))
-				content := fmt.Sprintf("%v", m["content"])
+			var role, content string
+			switch m := msg.(type) {
+			case map[string]string:
+				role = strings.ToUpper(m["role"])
+				content = m["content"]
+			case map[string]interface{}:
+				role = strings.ToUpper(fmt.Sprintf("%v", m["role"]))
+				content = fmt.Sprintf("%v", m["content"])
+			}
+			if strings.TrimSpace(content) != "" {
 				parts = append(parts, role+": "+content)
 			}
+		}
+		if len(parts) == 0 {
+			return "Hello"
 		}
 		return strings.Join(parts, "\n\n")
 	default:
@@ -124,13 +134,28 @@ func geminiFormatPrompt(prompt interface{}) string {
 	}
 }
 
-// buildGeminiResult extracts fields from Gemini's response (uses "output_text" instead of "choices").
+// buildGeminiResult extracts fields from Gemini's response (supports output_text and steps).
 func buildGeminiResult(data map[string]interface{}, responseType string, completionTime float64) map[string]interface{} {
 	content := ""
-	if v, ok := data["output_text"].(string); ok {
+	if v, ok := data["output_text"].(string); ok && v != "" {
 		content = v
+	} else if steps, ok := data["steps"].([]interface{}); ok {
+		for _, s := range steps {
+			if sm, ok := s.(map[string]interface{}); ok {
+				if sm["type"] == "model_output" {
+					if contents, ok := sm["content"].([]interface{}); ok {
+						for _, c := range contents {
+							if cm, ok := c.(map[string]interface{}); ok {
+								if t, ok := cm["text"].(string); ok {
+									content += t
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 	}
-
 
 	return map[string]interface{}{
 		"id":       safeString(data, "id"),

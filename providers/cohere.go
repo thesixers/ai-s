@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -48,7 +49,7 @@ func (c *CohereProvider) Execute(ctx context.Context, prompt interface{}, maxTok
 		}
 		tried[keyIdx] = true
 
-		messages := normalizeMessages(prompt)
+		messages := formatCohereMessages(prompt)
 		payload := map[string]interface{}{
 			"model":    model,
 			"messages": messages,
@@ -126,3 +127,57 @@ func buildCohereResult(data map[string]interface{}, responseType string, complet
 		"provider": "cohere",
 	}
 }
+
+// formatCohereMessages normalizes messages for Cohere's V2 Chat API.
+// Cohere requires non-empty content and at least one user turn in the conversation.
+func formatCohereMessages(prompt interface{}) []interface{} {
+	raw := normalizeMessages(prompt)
+	var formatted []interface{}
+	hasUser := false
+
+	for _, item := range raw {
+		var role, content string
+		switch m := item.(type) {
+		case map[string]string:
+			role = m["role"]
+			content = m["content"]
+		case map[string]interface{}:
+			if r, ok := m["role"].(string); ok {
+				role = r
+			}
+			if c, ok := m["content"].(string); ok {
+				content = c
+			}
+		}
+
+		if strings.TrimSpace(content) == "" {
+			continue
+		}
+
+		if role == "user" {
+			hasUser = true
+		}
+
+		formatted = append(formatted, map[string]interface{}{
+			"role":    role,
+			"content": content,
+		})
+	}
+
+	if len(formatted) == 0 {
+		return []interface{}{
+			map[string]interface{}{"role": "user", "content": "Please proceed."},
+		}
+	}
+
+	if !hasUser {
+		// If only system messages are present, append a user turn so Cohere v2 executes the prompt
+		formatted = append(formatted, map[string]interface{}{
+			"role":    "user",
+			"content": "Please proceed according to the instructions above.",
+		})
+	}
+
+	return formatted
+}
+

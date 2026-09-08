@@ -20,8 +20,8 @@ func NewOpenRouterProvider(config ProviderConfig, slotsPerKey int) *OpenRouterPr
 		"openrouter",
 		config,
 		map[string]string{
-			"text":   "nvidia/nemotron-3-ultra-550b-a55b:free",
-			"coding": "poolside/laguna-xs-2.1:free",
+			"text":   "nvidia/nemotron-3.5-lightning:free",
+			"coding": "cohere/north-mini-code:free",
 		},
 		slotsPerKey*len(config.APIKeys),
 		"id", // OpenRouter uses "id" field for model selection, not "name"

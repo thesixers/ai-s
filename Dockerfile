@@ -19,6 +19,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o ais_server .
 # This keeps the final image at ~15-20 MB total.
 FROM scratch
 
+WORKDIR /app
+
 # Copy the compiled binary from the build stage
 COPY --from=builder /app/ais_server /ais_server
 

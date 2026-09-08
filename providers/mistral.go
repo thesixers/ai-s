@@ -17,8 +17,8 @@ func NewMistralProvider(config ProviderConfig, slotsPerKey int) *MistralProvider
 		"mistral",
 		config,
 		map[string]string{
-			"text":   "mistral-large-latest",
-			"coding": "codestral-2508",
+			"text":   "mistral-small-latest",
+			"coding": "codestral-latest",
 		},
 		slotsPerKey*len(config.APIKeys),
 		"name",
