@@ -50,6 +50,24 @@ func isValidationError(err error) bool {
 	return errors.As(err, &target)
 }
 
+// configNotFoundError marks a missing provider/model lookup (mapped to HTTP 404).
+type configNotFoundError struct {
+	msg string
+}
+
+func (e *configNotFoundError) Error() string {
+	return e.msg
+}
+
+func notFoundErr(format string, args ...interface{}) error {
+	return &configNotFoundError{msg: fmt.Sprintf(format, args...)}
+}
+
+func isNotFoundError(err error) bool {
+	var target *configNotFoundError
+	return errors.As(err, &target)
+}
+
 // ServerConfig holds HTTP server and scheduler settings from config/providers.json.
 type ServerConfig struct {
 	Port                   int `json:"port"`
@@ -100,6 +118,22 @@ type UpsertProviderRequest struct {
 	Name     string         `json:"name"`
 	Provider *ProviderPatch `json:"provider,omitempty"`
 	APIKeys  []string       `json:"api_keys,omitempty"`
+}
+
+// UpdateProviderRequest is the JSON payload for PATCH /providers/{name}.
+type UpdateProviderRequest struct {
+	Provider *ProviderPatch `json:"provider,omitempty"`
+	APIKeys  []string       `json:"api_keys,omitempty"`
+}
+
+// DeleteResult holds the outcome and rebuilt runtime state of a provider delete operation.
+type DeleteResult struct {
+	Name        string
+	DeletedKeys int
+	Warnings    []string
+	Server      ServerConfig
+	ReloadToken string
+	Providers   map[string]providers.Provider
 }
 
 // UpsertResult holds the outcome and rebuilt runtime state of an upsert operation.
@@ -570,6 +604,253 @@ func (s *ConfigStore) UpsertProviderAndBuild(req UpsertProviderRequest) (*Upsert
 		ReloadToken: ef.ReloadToken,
 		Providers:   built,
 	}, nil
+}
+
+// UpdateProviderAndBuild patches an existing provider (returning 404 if absent), appends
+// deduplicated API keys if supplied, validates, persists atomically, and rebuilds runtime state.
+func (s *ConfigStore) UpdateProviderAndBuild(rawName string, req UpdateProviderRequest) (*UpsertResult, error) {
+	name, err := normalizeProviderName(rawName)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pf, err := loadProvidersFile(s.providersPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, exists := pf.Providers[name]; !exists {
+		return nil, notFoundErr("provider %q not found", name)
+	}
+
+	ef, err := loadEnvFile(s.envPath)
+	if err != nil {
+		return nil, err
+	}
+
+	providersChanged := false
+	envChanged := false
+
+	if req.Provider != nil {
+		cfg := cloneProviderConfig(pf.Providers[name])
+		cfg.Name = name
+		if err := applyProviderPatch(&cfg, req.Provider); err != nil {
+			return nil, validationErr("provider %q: %v", name, err)
+		}
+		pf.Providers[name] = cfg
+		providersChanged = true
+	}
+
+	incomingKeys := cleanKeys(req.APIKeys)
+	addedKeys := 0
+	if len(incomingKeys) > 0 {
+		existingKeys := cleanKeys(ef.Keys[name])
+		seen := make(map[string]bool, len(existingKeys))
+		for _, k := range existingKeys {
+			seen[k] = true
+		}
+		for _, k := range incomingKeys {
+			if seen[k] {
+				continue
+			}
+			existingKeys = append(existingKeys, k)
+			seen[k] = true
+			addedKeys++
+		}
+		if addedKeys > 0 {
+			ef.Keys[name] = existingKeys
+			envChanged = true
+		}
+	}
+
+	if !providersChanged && !envChanged && len(req.APIKeys) == 0 {
+		return nil, validationErr("nothing to update for provider %q", name)
+	}
+
+	built, warnings, err := BuildRuntimeConfig(pf, ef)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.persistAtomic(pf, ef, providersChanged, envChanged); err != nil {
+		return nil, err
+	}
+
+	return &UpsertResult{
+		Name:        name,
+		Created:     false,
+		AddedKeys:   addedKeys,
+		Warnings:    warnings,
+		Server:      pf.Server,
+		ReloadToken: ef.ReloadToken,
+		Providers:   built,
+	}, nil
+}
+
+// DeleteProviderAndBuild removes a provider from providers.json (and its keys from env.json
+// unless keepKeys is true), persists atomically, and rebuilds runtime state.
+func (s *ConfigStore) DeleteProviderAndBuild(rawName string, keepKeys bool) (*DeleteResult, error) {
+	name, err := normalizeProviderName(rawName)
+	if err != nil {
+		return nil, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pf, err := loadProvidersFile(s.providersPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, exists := pf.Providers[name]; !exists {
+		return nil, notFoundErr("provider %q not found", name)
+	}
+
+	ef, err := loadEnvFile(s.envPath)
+	if err != nil {
+		return nil, err
+	}
+
+	delete(pf.Providers, name)
+	deletedKeys := 0
+	envChanged := false
+	if !keepKeys {
+		if keys, ok := ef.Keys[name]; ok {
+			deletedKeys = len(keys)
+			delete(ef.Keys, name)
+			envChanged = true
+		}
+	}
+
+	built, warnings, err := BuildRuntimeConfig(pf, ef)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.persistAtomic(pf, ef, true, envChanged); err != nil {
+		return nil, err
+	}
+
+	return &DeleteResult{
+		Name:        name,
+		DeletedKeys: deletedKeys,
+		Warnings:    warnings,
+		Server:      pf.Server,
+		ReloadToken: ef.ReloadToken,
+		Providers:   built,
+	}, nil
+}
+
+// DeleteModelAndBuild removes a single model by id from provider's taskType slice,
+// cleaning up empty taskType entries, persists atomically, and rebuilds runtime state.
+func (s *ConfigStore) DeleteModelAndBuild(rawName, rawTaskType, rawModelID string) (*UpsertResult, error) {
+	name, err := normalizeProviderName(rawName)
+	if err != nil {
+		return nil, err
+	}
+	taskType := strings.TrimSpace(rawTaskType)
+	if taskType == "" {
+		return nil, validationErr("task_type query parameter is required")
+	}
+	modelID := strings.TrimSpace(rawModelID)
+	if modelID == "" {
+		return nil, validationErr("id query parameter is required")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	pf, err := loadProvidersFile(s.providersPath)
+	if err != nil {
+		return nil, err
+	}
+	existingCfg, exists := pf.Providers[name]
+	if !exists {
+		return nil, notFoundErr("provider %q not found", name)
+	}
+
+	specs, ok := existingCfg.Models[taskType]
+	if !ok {
+		return nil, notFoundErr("model %q not found in provider %q task_type %q", modelID, name, taskType)
+	}
+
+	idx := -1
+	for i, m := range specs {
+		if m.ID == modelID {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return nil, notFoundErr("model %q not found in provider %q task_type %q", modelID, name, taskType)
+	}
+
+	cfg := cloneProviderConfig(existingCfg)
+	cfg.Name = name
+	updated := append(cfg.Models[taskType][:idx], cfg.Models[taskType][idx+1:]...)
+	if len(updated) == 0 {
+		delete(cfg.Models, taskType)
+	} else {
+		cfg.Models[taskType] = updated
+	}
+	pf.Providers[name] = cfg
+
+	ef, err := loadEnvFile(s.envPath)
+	if err != nil {
+		return nil, err
+	}
+
+	built, warnings, err := BuildRuntimeConfig(pf, ef)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.persistAtomic(pf, ef, true, false); err != nil {
+		return nil, err
+	}
+
+	return &UpsertResult{
+		Name:        name,
+		Created:     false,
+		AddedKeys:   0,
+		Warnings:    warnings,
+		Server:      pf.Server,
+		ReloadToken: ef.ReloadToken,
+		Providers:   built,
+	}, nil
+}
+
+func (s *ConfigStore) persistAtomic(pf *ProvidersFile, ef *EnvFile, providersChanged, envChanged bool) error {
+	var prevProvidersBytes []byte
+	prevProvidersExisted := false
+	if providersChanged && envChanged {
+		if b, readErr := os.ReadFile(s.providersPath); readErr == nil {
+			prevProvidersBytes = b
+			prevProvidersExisted = true
+		}
+	}
+
+	if providersChanged {
+		if err := writeJSONAtomic(s.providersPath, pf, providersFilePerm); err != nil {
+			return fmt.Errorf("failed to write providers config: %w", err)
+		}
+	}
+
+	if envChanged {
+		if err := writeJSONAtomic(s.envPath, ef, envFilePerm); err != nil {
+			if providersChanged {
+				if prevProvidersExisted {
+					_ = os.WriteFile(s.providersPath, prevProvidersBytes, providersFilePerm)
+				} else {
+					_ = os.Remove(s.providersPath)
+				}
+			}
+			return fmt.Errorf("failed to write env config: %w", err)
+		}
+	}
+	return nil
 }
 
 func cloneProviderConfig(src providers.ProviderConfig) providers.ProviderConfig {

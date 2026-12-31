@@ -160,12 +160,14 @@ Keep this file private (listed in `.gitignore` and `.dockerignore`):
 
 | Field | Description |
 |-------|-------------|
-| `reload_token` | Bearer token required by `POST /reload` and `POST /providers`. If unset/empty, those endpoints return `503`. |
+| `reload_token` | Bearer token required by **all** endpoints (`POST /prompt`, `GET /response/{job_id}`, `GET /status`, `POST /reload`, `POST /providers`, `PATCH /providers/{name}`, `DELETE /providers/{name}`, `DELETE /providers/{name}/models`). If unset/empty, every endpoint returns `503`. |
 | `keys` | Map of provider name to an array of API keys rotated across requests. Not required for providers with `auth.type: "none"`. |
 
 ---
 
 ## API Reference
+
+All endpoints require `Authorization: Bearer <reload_token>` (`503` if `reload_token` is unset in `config/env.json`, `401` if missing or invalid).
 
 ### `POST /prompt`
 
@@ -274,6 +276,15 @@ Poll for the result of a queued job.
 
 Returns live server status, current queue size, and per-provider capacity and key availability.
 
+- Requires `Authorization: Bearer <reload_token>`.
+- Returns **`503 Service Unavailable`** if `reload_token` is unset.
+- Returns **`401 Unauthorized`** if the token is missing or invalid.
+
+```bash
+curl http://localhost:8000/status \
+  -H "Authorization: Bearer $RELOAD_TOKEN"
+```
+
 ---
 
 ### `POST /reload`
@@ -320,6 +331,44 @@ curl -X POST http://localhost:8000/providers \
     },
     "api_keys": ["sk-new-key"]
   }'
+```
+
+---
+
+### `PATCH /providers/{name}`
+
+Updates an existing provider (returns `404` if not found), merges any supplied models by `id`, deduplicates appended `api_keys`, persists atomically, and hot-reloads.
+
+```bash
+curl -X PATCH http://localhost:8000/providers/example-cloud \
+  -H "Authorization: Bearer $RELOAD_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "provider": { "weight": 0.25 },
+    "api_keys": ["sk-extra-key"]
+  }'
+```
+
+---
+
+### `DELETE /providers/{name}`
+
+Removes a provider from `config/providers.json` and deletes its keys from `config/env.json` (pass `?keep_keys=true` to retain keys), then hot-reloads.
+
+```bash
+curl -X DELETE http://localhost:8000/providers/example-cloud \
+  -H "Authorization: Bearer $RELOAD_TOKEN"
+```
+
+---
+
+### `DELETE /providers/{name}/models`
+
+Removes a single model by `id` from a provider's `task_type` group (cleans up the group if empty) and hot-reloads.
+
+```bash
+curl -X DELETE "http://localhost:8000/providers/example-cloud/models?task_type=text/chat&id=old-model-id" \
+  -H "Authorization: Bearer $RELOAD_TOKEN"
 ```
 
 ---

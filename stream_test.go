@@ -73,6 +73,21 @@ func readAllSSE(t *testing.T, body io.Reader) parsedSSE {
 	}
 }
 
+const testStreamToken = "stream-test-token"
+
+func authedPost(url, body string) (*http.Response, error) {
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testStreamToken)
+	return http.DefaultClient.Do(req)
+}
+
+func authedGet(url string) (*http.Response, error) {
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+testStreamToken)
+	return http.DefaultClient.Do(req)
+}
+
 func TestPromptStream_HappyPathAndNotBufferedInJobDB(t *testing.T) {
 	fp := newFakeProvider("alpha", 1, 2, map[string][]providers.ModelSpec{
 		"text/chat": {{ID: "m1", Reasoning: false}},
@@ -100,10 +115,10 @@ func TestPromptStream_HappyPathAndNotBufferedInJobDB(t *testing.T) {
 	go sched.RunWithContext(ctx, db)
 
 	store := NewConfigStore(filepathJoinTemp(t, "providers.json"), filepathJoinTemp(t, "env.json"))
-	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState("")))
+	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState(testStreamToken)))
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","is_stream":true}`))
+	resp, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"hi","is_stream":true}`)
 	if err != nil {
 		t.Fatalf("POST /prompt: %v", err)
 	}
@@ -139,7 +154,7 @@ func TestPromptStream_HappyPathAndNotBufferedInJobDB(t *testing.T) {
 
 	// Confirm stream-only: job is NOT buffered in JobDB.
 	jobID := parsed.events[0].data["job_id"].(string)
-	poll, err := http.Get(srv.URL + "/response/" + jobID)
+	poll, err := authedGet(srv.URL + "/response/" + jobID)
 	if err != nil {
 		t.Fatalf("GET /response: %v", err)
 	}
@@ -173,10 +188,10 @@ func TestPromptStream_PreOutputFailoverAndMidStreamNoRetry(t *testing.T) {
 	go sched.RunWithContext(ctx, db)
 
 	store := NewConfigStore(filepathJoinTemp(t, "providers.json"), filepathJoinTemp(t, "env.json"))
-	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState("")))
+	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState(testStreamToken)))
 	defer srv.Close()
 
-	resp, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","is_stream":true}`))
+	resp, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"hi","is_stream":true}`)
 	if err != nil {
 		t.Fatalf("POST /prompt: %v", err)
 	}
@@ -206,7 +221,7 @@ func TestPromptStream_PreOutputFailoverAndMidStreamNoRetry(t *testing.T) {
 	}
 	sched.SwapProviders(map[string]providers.Provider{"interrupt": pInterrupt, "backup": pBackup}, 4)
 
-	resp2, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","is_stream":true}`))
+	resp2, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"hi","is_stream":true}`)
 	if err != nil {
 		t.Fatalf("POST /prompt #2: %v", err)
 	}
@@ -244,12 +259,13 @@ func TestPromptStream_DisconnectCancelsAndFreesSlot(t *testing.T) {
 	go sched.RunWithContext(runCtx, db)
 
 	store := NewConfigStore(filepathJoinTemp(t, "providers.json"), filepathJoinTemp(t, "env.json"))
-	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState("")))
+	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState(testStreamToken)))
 	defer srv.Close()
 
 	reqCtx, reqCancel := context.WithCancel(context.Background())
 	req, _ := http.NewRequestWithContext(reqCtx, http.MethodPost, srv.URL+"/prompt", bytes.NewBufferString(`{"origin":1,"prompt":"hi","is_stream":true}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+testStreamToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("Do: %v", err)
@@ -306,11 +322,11 @@ func TestPromptStream_QueuesWhenBusyAndValidatesUpfront(t *testing.T) {
 	go sched.RunWithContext(ctx, db)
 
 	store := NewConfigStore(filepathJoinTemp(t, "providers.json"), filepathJoinTemp(t, "env.json"))
-	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState("")))
+	srv := httptest.NewServer(buildMux(store, sched, db, NewAuthState(testStreamToken)))
 	defer srv.Close()
 
 	// Unsupported request still returns 400 JSON even with is_stream=true.
-	badResp, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","task_type":"audio/tts","is_stream":true}`))
+	badResp, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"hi","task_type":"audio/tts","is_stream":true}`)
 	if err != nil {
 		t.Fatalf("bad POST: %v", err)
 	}
@@ -320,7 +336,7 @@ func TestPromptStream_QueuesWhenBusyAndValidatesUpfront(t *testing.T) {
 	}
 
 	// Non-streaming job still returns pending JSON and occupies the single slot.
-	blockResp, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"block"}`))
+	blockResp, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"block"}`)
 	if err != nil {
 		t.Fatalf("block POST: %v", err)
 	}
@@ -342,7 +358,7 @@ func TestPromptStream_QueuesWhenBusyAndValidatesUpfront(t *testing.T) {
 		close(gate)
 	}()
 
-	sResp, err := http.Post(srv.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","is_stream":true}`))
+	sResp, err := authedPost(srv.URL+"/prompt", `{"origin":1,"prompt":"hi","is_stream":true}`)
 	if err != nil {
 		t.Fatalf("stream POST: %v", err)
 	}

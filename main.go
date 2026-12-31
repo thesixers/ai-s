@@ -440,11 +440,7 @@ func handleUpsertProvider(store *ConfigStore, scheduler *Scheduler, authState *A
 
 		res, err := store.UpsertProviderAndBuild(req)
 		if err != nil {
-			status := http.StatusInternalServerError
-			if isValidationError(err) {
-				status = http.StatusBadRequest
-			}
-			writeJSON(w, status, map[string]string{"error": err.Error()})
+			writeJSON(w, httpStatusForConfigErr(err), map[string]string{"error": err.Error()})
 			return
 		}
 
@@ -476,14 +472,131 @@ func handleUpsertProvider(store *ConfigStore, scheduler *Scheduler, authState *A
 	}
 }
 
+// handleUpdateProvider patches an existing provider (404 if absent), persists atomically,
+// and hot-reloads the scheduler.
+func handleUpdateProvider(store *ConfigStore, scheduler *Scheduler, authState *AuthState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		r.Body = http.MaxBytesReader(w, r.Body, maxAdminBodyBytes)
+		var req UpdateProviderRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid request body: " + err.Error(),
+			})
+			return
+		}
+
+		res, err := store.UpdateProviderAndBuild(name, req)
+		if err != nil {
+			writeJSON(w, httpStatusForConfigErr(err), map[string]string{"error": err.Error()})
+			return
+		}
+
+		scheduler.SwapProviders(res.Providers, res.Server.MaxTrials)
+		authState.SetToken(res.ReloadToken)
+
+		for _, warn := range res.Warnings {
+			log.Printf("[providers] warning: %s", warn)
+		}
+		log.Printf("[providers] updated provider %q (added_keys=%d, active_providers=%d)",
+			res.Name, res.AddedKeys, len(res.Providers))
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":     "updated",
+			"provider":   res.Name,
+			"added_keys": res.AddedKeys,
+			"reloaded":   true,
+			"warnings":   nonNilStrings(res.Warnings),
+		})
+	}
+}
+
+// handleDeleteProvider deletes a provider (and its keys unless keep_keys=true),
+// persists atomically, and hot-reloads the scheduler.
+func handleDeleteProvider(store *ConfigStore, scheduler *Scheduler, authState *AuthState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		keepKeys := strings.EqualFold(r.URL.Query().Get("keep_keys"), "true")
+
+		res, err := store.DeleteProviderAndBuild(name, keepKeys)
+		if err != nil {
+			writeJSON(w, httpStatusForConfigErr(err), map[string]string{"error": err.Error()})
+			return
+		}
+
+		scheduler.SwapProviders(res.Providers, res.Server.MaxTrials)
+		authState.SetToken(res.ReloadToken)
+
+		for _, warn := range res.Warnings {
+			log.Printf("[providers] warning: %s", warn)
+		}
+		log.Printf("[providers] deleted provider %q (deleted_keys=%d, active_providers=%d)",
+			res.Name, res.DeletedKeys, len(res.Providers))
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":       "deleted",
+			"provider":     res.Name,
+			"deleted_keys": res.DeletedKeys,
+			"reloaded":     true,
+			"warnings":     nonNilStrings(res.Warnings),
+		})
+	}
+}
+
+// handleDeleteModel removes a single model by id from a provider's task_type group.
+func handleDeleteModel(store *ConfigStore, scheduler *Scheduler, authState *AuthState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		taskType := r.URL.Query().Get("task_type")
+		modelID := r.URL.Query().Get("id")
+
+		res, err := store.DeleteModelAndBuild(name, taskType, modelID)
+		if err != nil {
+			writeJSON(w, httpStatusForConfigErr(err), map[string]string{"error": err.Error()})
+			return
+		}
+
+		scheduler.SwapProviders(res.Providers, res.Server.MaxTrials)
+		authState.SetToken(res.ReloadToken)
+
+		for _, warn := range res.Warnings {
+			log.Printf("[providers] warning: %s", warn)
+		}
+		log.Printf("[providers] deleted model %q from %q (%s)", strings.TrimSpace(modelID), res.Name, strings.TrimSpace(taskType))
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":    "deleted",
+			"provider":  res.Name,
+			"task_type": strings.TrimSpace(taskType),
+			"id":        strings.TrimSpace(modelID),
+			"reloaded":  true,
+			"warnings":  nonNilStrings(res.Warnings),
+		})
+	}
+}
+
+func httpStatusForConfigErr(err error) int {
+	switch {
+	case isNotFoundError(err):
+		return http.StatusNotFound
+	case isValidationError(err):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
 // buildMux constructs the HTTP route mux so main() and tests share identical routing.
 func buildMux(store *ConfigStore, scheduler *Scheduler, db *JobDB, authState *AuthState) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /prompt", handlePrompt(scheduler, db))
-	mux.HandleFunc("GET /response/{job_id}", handleResponse(db))
-	mux.HandleFunc("GET /status", handleStatus(scheduler))
+	mux.HandleFunc("POST /prompt", requireAdminToken(authState.GetToken, handlePrompt(scheduler, db)))
+	mux.HandleFunc("GET /response/{job_id}", requireAdminToken(authState.GetToken, handleResponse(db)))
+	mux.HandleFunc("GET /status", requireAdminToken(authState.GetToken, handleStatus(scheduler)))
 	mux.HandleFunc("POST /reload", requireAdminToken(authState.GetToken, handleReload(store, scheduler, authState)))
 	mux.HandleFunc("POST /providers", requireAdminToken(authState.GetToken, handleUpsertProvider(store, scheduler, authState)))
+	mux.HandleFunc("PATCH /providers/{name}", requireAdminToken(authState.GetToken, handleUpdateProvider(store, scheduler, authState)))
+	mux.HandleFunc("DELETE /providers/{name}", requireAdminToken(authState.GetToken, handleDeleteProvider(store, scheduler, authState)))
+	mux.HandleFunc("DELETE /providers/{name}/models", requireAdminToken(authState.GetToken, handleDeleteModel(store, scheduler, authState)))
 	return mux
 }
 
@@ -523,7 +636,7 @@ func main() {
 
 	authState := NewAuthState(ef.ReloadToken)
 	if authState.GetToken() == "" {
-		log.Printf("[startup] warning: reload_token is not set in %s — admin endpoints (/reload, /providers) will return 503", defaultEnvPath)
+		log.Printf("[startup] warning: reload_token is not set in %s — all endpoints will return 503", defaultEnvPath)
 	}
 
 	db := NewJobDB()

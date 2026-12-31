@@ -1,5 +1,5 @@
 # Secrets & legacy config
-config/env.json
+config/env*.json
 ai.json
 .env
 

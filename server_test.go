@@ -418,23 +418,30 @@ func TestAdminAuthGuard(t *testing.T) {
 
 	upsertBody := `{"name":"p2","provider":{"driver":"openai","endpoint":"` + upstream.URL + `","auth":{"type":"none"},"max_concurrency":1,"weight":1,"models":{"text/chat":[{"id":"m2","reasoning":false}]}}}`
 
-	// 1. Empty reload_token -> 503 on both /reload and /providers.
+	// 1. Empty reload_token -> 503 on ALL endpoints.
 	for _, tc := range []struct {
-		path string
-		body string
+		method string
+		path   string
+		body   string
 	}{
-		{"/reload", ""},
-		{"/providers", upsertBody},
+		{http.MethodPost, "/prompt", `{"origin":1,"prompt":"hi"}`},
+		{http.MethodGet, "/response/abc", ""},
+		{http.MethodGet, "/status", ""},
+		{http.MethodPost, "/reload", ""},
+		{http.MethodPost, "/providers", upsertBody},
+		{http.MethodPatch, "/providers/p1", `{"provider":{"weight":0.5}}`},
+		{http.MethodDelete, "/providers/p1", ""},
+		{http.MethodDelete, "/providers/p1/models?task_type=text/chat&id=m1", ""},
 	} {
-		req, _ := http.NewRequest(http.MethodPost, ts.URL+tc.path, strings.NewReader(tc.body))
+		req, _ := http.NewRequest(tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer anything")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("POST %s: %v", tc.path, err)
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Errorf("POST %s with empty reload_token: got %d, want 503", tc.path, resp.StatusCode)
+			t.Errorf("%s %s with empty reload_token: got %d, want 503", tc.method, tc.path, resp.StatusCode)
 		}
 	}
 
@@ -447,32 +454,50 @@ func TestAdminAuthGuard(t *testing.T) {
 
 	badHeaders := []string{"", "Basic dXNlcjpwYXNz", "Bearer", "Bearer ", "Bearer wrong", token}
 	for _, tc := range []struct {
-		path string
-		body string
+		method string
+		path   string
+		body   string
 	}{
-		{"/reload", ""},
-		{"/providers", upsertBody},
+		{http.MethodPost, "/prompt", `{"origin":1,"prompt":"hi"}`},
+		{http.MethodGet, "/response/abc", ""},
+		{http.MethodGet, "/status", ""},
+		{http.MethodPost, "/reload", ""},
+		{http.MethodPost, "/providers", upsertBody},
+		{http.MethodPatch, "/providers/p1", `{"provider":{"weight":0.5}}`},
+		{http.MethodDelete, "/providers/p1", ""},
+		{http.MethodDelete, "/providers/p1/models?task_type=text/chat&id=m1", ""},
 	} {
 		for _, hdr := range badHeaders {
-			req, _ := http.NewRequest(http.MethodPost, ts.URL+tc.path, strings.NewReader(tc.body))
+			req, _ := http.NewRequest(tc.method, ts.URL+tc.path, strings.NewReader(tc.body))
 			if hdr != "" {
 				req.Header.Set("Authorization", hdr)
 			}
 			resp, err := http.DefaultClient.Do(req)
 			if err != nil {
-				t.Fatalf("POST %s (%q): %v", tc.path, hdr, err)
+				t.Fatalf("%s %s (%q): %v", tc.method, tc.path, hdr, err)
 			}
 			resp.Body.Close()
 			if resp.StatusCode != http.StatusUnauthorized {
-				t.Errorf("POST %s header=%q: got %d, want 401", tc.path, hdr, resp.StatusCode)
+				t.Errorf("%s %s header=%q: got %d, want 401", tc.method, tc.path, hdr, resp.StatusCode)
 			}
 		}
 	}
 
-	// Valid token -> 200 on /reload and 201 on /providers.
-	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/reload", nil)
+	// Valid token -> 200 on /status, 200 on /reload, and 201 on /providers.
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/status", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /status valid: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /status valid: got %d, want 200", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/reload", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("POST /reload valid: %v", err)
 	}
@@ -669,7 +694,10 @@ func TestUpsertProviderHTTP(t *testing.T) {
 	}
 
 	// 4. Verify live routing works through the newly upserted provider.
-	resp, err := http.Post(ts.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hi","reasoning":true}`))
+	promptReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/prompt", strings.NewReader(`{"origin":1,"prompt":"hi","reasoning":true}`))
+	promptReq.Header.Set("Content-Type", "application/json")
+	promptReq.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(promptReq)
 	if err != nil {
 		t.Fatalf("POST /prompt: %v", err)
 	}
@@ -904,7 +932,8 @@ func TestReasoningRouting(t *testing.T) {
 	go sched.RunWithContext(ctx, db)
 
 	store, _, _ := writeTestFiles(t, &ProvidersFile{}, &EnvFile{})
-	ts := httptest.NewServer(buildMux(store, sched, db, NewAuthState("")))
+	const testToken = "reasoning-test-token"
+	ts := httptest.NewServer(buildMux(store, sched, db, NewAuthState(testToken)))
 	defer ts.Close()
 
 	// reasoning: true -> strictly "think".
@@ -949,7 +978,10 @@ func TestReasoningRouting(t *testing.T) {
 		`{"origin":1,"prompt":[]}`,
 		`{"origin":1}`,
 	} {
-		resp, err := http.Post(ts.URL+"/prompt", "application/json", strings.NewReader(body))
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/prompt", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("POST /prompt %s: %v", body, err)
 		}
@@ -960,7 +992,10 @@ func TestReasoningRouting(t *testing.T) {
 	}
 
 	// Default task_type ("text/chat") succeeds via HTTP.
-	resp, err := http.Post(ts.URL+"/prompt", "application/json", strings.NewReader(`{"origin":1,"prompt":"hello"}`))
+	defReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/prompt", strings.NewReader(`{"origin":1,"prompt":"hello"}`))
+	defReq.Header.Set("Content-Type", "application/json")
+	defReq.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(defReq)
 	if err != nil {
 		t.Fatalf("POST /prompt default: %v", err)
 	}
@@ -975,6 +1010,18 @@ func TestReasoningRouting(t *testing.T) {
 	rec = waitForJobTerminal(t, db, out.JobID, 2*time.Second)
 	if rec.Status != "completed" {
 		t.Fatalf("default job failed: %+v", rec)
+	}
+
+	// 5. Also verify GET /response/{job_id} works with Bearer token.
+	pollReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/response/"+out.JobID, nil)
+	pollReq.Header.Set("Authorization", "Bearer "+testToken)
+	pollResp, err := http.DefaultClient.Do(pollReq)
+	if err != nil {
+		t.Fatalf("GET /response: %v", err)
+	}
+	pollResp.Body.Close()
+	if pollResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /response valid token: got %d, want 200", pollResp.StatusCode)
 	}
 
 	// Queued unsupported job after reload fails immediately in scheduler (no hang).
