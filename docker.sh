@@ -1,6 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
 docker run \
     -p 8000:8000 \
     --name ais_server \
-    -v ./ai.json:/app/ai.json:ro \
-    --env-file ./.env \
+    -v "$(pwd)/config:/app/config" \
     hkai-ai:latest

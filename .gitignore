@@ -1,5 +1,9 @@
+# Secrets & legacy config
+config/env.json
 ai.json
 .env
+
+# Local / temp files
 *.log
 *.gx
 venv/

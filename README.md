@@ -1,19 +1,17 @@
 # Multi-AI Coordinator
 
-A lightweight Go server that routes AI prompt requests across multiple LLM providers with automatic failover, priority queuing, and per-key rate-limit handling.
+A lightweight Go server that routes AI prompt requests across dynamically configured LLM providers with priority queuing, weighted selection, automatic failover, and hot reload.
 
-Designed to run on constrained hardware (1 GB VM). Idle memory usage is ~14 MB.
+Designed for constrained hardware (1 GB VM). Idle memory usage is ~14 MB.
 
 ---
 
 ## How it works
 
-### Overview
-
 ```
 Client
   │
-  │  POST /prompt  (returns job_id instantly)
+  │  POST /prompt  (returns job_id immediately)
   ▼
 ┌─────────────────────────────────────────────┐
 │              HTTP Server (:8000)            │
@@ -22,85 +20,148 @@ Client
                       ▼
 ┌─────────────────────────────────────────────┐
 │           Priority Queue (Scheduler)        │
-│  Jobs sorted by priority (1=high, 3=low)   │
-│  FIFO within same priority                 │
-└─────┬───────────────────────────────────────┘
-      │  Dispatches to first available provider
-      ▼
-┌──────────┬──────────┬──────────┬──────────┬──────────┬──────────┐
-│  Groq    │  Cohere  │ DeepSeek │ Mistral  │OpenRouter│  Gemini  │
-│ 60% jobs │ 20% jobs │ 10% jobs │  5% jobs │  3% jobs │  1% jobs │
-└──────────┴──────────┴──────────┴──────────┴──────────┴──────────┘
-      │
-      │  Result stored in memory
-      ▼
-Client polls GET /response/{job_id} until done
+│  Jobs sorted by origin (1=high, 3=low)      │
+│  FIFO within the same priority              │
+└─────────────────────┬───────────────────────┘
+                      │  Weighted random selection across enabled
+                      │  providers with available capacity & weight > 0
+                      ▼
+        Dynamic providers from config/providers.json
+        (drivers: openai, cohere_v2, gemini_interactions)
+                      │
+                      │  Result stored in memory (15m TTL)
+                      ▼
+        Client polls GET /response/{job_id}
 ```
 
-### Request lifecycle
-
-1. Client sends `POST /prompt` with their prompt and settings
-2. Server creates a job, assigns a UUID, stores it as `"pending"` in memory, and pushes it into the priority queue
-3. Server immediately responds with `{ "job_id": "...", "status": "pending" }` — **non-blocking**
-4. The scheduler goroutine picks the job from the queue and dispatches it to the best available provider
-5. If a provider fails (rate limit, timeout, error), the job is requeued and tried on a different provider — up to **4 trials**
-6. Client polls `GET /response/{job_id}` until it gets a `200 OK` (done) or `500` (failed)
-
-### Provider selection
-
-Providers are chosen using **weighted random selection** from available (non-full, non-rate-limited) candidates:
-
-| Provider   | Weight | Notes |
-|------------|--------|-------|
-| Groq       | 60%    | Fastest, gets majority of jobs |
-| Cohere     | 20%    | Solid fallback |
-| DeepSeek   | 10%    | High accuracy |
-| Mistral    | 5%     | Fallback |
-| OpenRouter | 3%     | Free models, 24h credit backoff |
-| Gemini     | 1%     | Slower under burst load |
-
-### Rate limit handling
-
-- **429 responses** → that API key is marked unavailable for 60 seconds, next key is tried
-- **OpenRouter 402** → credit exhausted, that key is marked unavailable for 24 hours
-- All key rotation uses atomic round-robin so concurrent requests each get a different key
-
-### Memory cleanup
-
-Completed and failed jobs are automatically removed from memory **15 minutes** after creation. A background goroutine sweeps for expired jobs every minute.
+1. `POST /prompt` creates a job UUID, records it as `"pending"`, enqueues it, and returns immediately.
+2. The scheduler dispatches jobs across enabled providers whose configured `weight` is greater than `0`, respecting each provider's total `max_concurrency` and key health.
+3. On failure, the job is retried on another eligible provider according to configured `error_rules`.
+4. Clients poll `GET /response/{job_id}` until `200` (completed) or `500` (failed).
+5. Completed and failed jobs expire from memory after **15 minutes** (cleanup runs every minute).
 
 ---
 
 ## Configuration
 
-### `ai.json`
+Configuration is fully JSON-driven under `config/` — `.env` and `ai.json` are no longer used:
 
-Holds your API keys and model lists per provider. Structure:
+- **`config/providers.json`** — server settings, defaults, provider definitions, routing weights, drivers, error rules, and models (tracked in Git).
+- **`config/env.json`** — secrets: `reload_token` and API keys per provider (ignored by Git and Docker).
+
+### `config/providers.json`
 
 ```json
 {
-  "GROQ": {
-    "api_keys": ["gsk_key1", "gsk_key2"],
-    "models": {
-      "text":   [{ "name": "llama-3.3-70b-versatile" }],
-      "coding": [{ "name": "openai/gpt-oss-120b" }]
-    }
+  "server": {
+    "port": 8000,
+    "job_ttl_minutes": 15,
+    "cleanup_interval_seconds": 60,
+    "max_trials": 4
   },
-  "GEMINI": { ... },
-  "COHERE": { ... },
-  "MISTRAL": { ... },
-  "DEEPSEEK": { ... },
-  "OPENROUTER": {
-    "api_keys": ["sk-or-key1"],
-    "models": {
-      "text":   [{ "id": "nvidia/nemotron-3-ultra-550b-a55b:free" }],
-      "coding": [{ "id": "poolside/laguna-xs-2.1:free" }]
+  "defaults": {
+    "timeout_seconds": 30,
+    "rate_limit_seconds": 60,
+    "retry_delay_seconds": 2
+  },
+  "providers": {
+    "example-cloud": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "https://api.example.com/v1/chat/completions",
+      "auth": {
+        "type": "header",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "headers": {},
+      "max_concurrency": 8,
+      "weight": 0.50,
+      "timeout_seconds": 30,
+      "rate_limit_seconds": 60,
+      "retry_delay_seconds": 2,
+      "default_params": {},
+      "error_rules": [
+        {
+          "status": 402,
+          "keywords": ["insufficient credits", "billing"],
+          "backoff_seconds": 86400
+        }
+      ],
+      "models": {
+        "text/chat": [
+          { "id": "example-chat-model", "reasoning": false },
+          { "id": "example-reasoner", "reasoning": true }
+        ],
+        "audio/tts": [
+          { "id": "example-tts-model" }
+        ],
+        "audio/stt": [
+          { "id": "example-stt-model" }
+        ],
+        "guard": [
+          { "id": "example-guard-model" }
+        ]
+      }
+    },
+    "local-server": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+      "auth": {
+        "type": "none"
+      },
+      "headers": {},
+      "max_concurrency": 2,
+      "weight": 0,
+      "timeout_seconds": 120,
+      "default_params": {},
+      "error_rules": [],
+      "models": {
+        "text/chat": [
+          { "id": "local-model", "reasoning": false }
+        ]
+      }
     }
   }
 }
 ```
 
-> **Note:** OpenRouter uses the `"id"` field for model selection, all others use `"name"`.
+| Field | Description |
+|-------|-------------|
+| `server` | `port` (`8000`), `job_ttl_minutes` (`15`), `cleanup_interval_seconds` (`60`), `max_trials` (`4`). |
+| `defaults` | Shared fallback timings applied when omitted: `timeout_seconds` (`30`), `rate_limit_seconds` (`60`), `retry_delay_seconds` (`2`). |
+| `enabled` | Enables or disables the provider without deleting its definition. |
+| `driver` | Request/response adapter: `openai`, `cohere_v2`, or `gemini_interactions`. |
+| `endpoint` | Target API URL for the provider. |
+| `auth` | Authentication config: `type` (`"header"` default, or `"none"` for keyless local servers), `header`, and `prefix` (defaults per driver when `header` is omitted). |
+| `headers` | Optional extra HTTP headers sent with each request. |
+| `max_concurrency` | Total concurrent in-flight requests allowed for the provider. |
+| `weight` | Routing weight for weighted random selection (`0` ignores the provider). |
+| `timeout_seconds` | Per-request timeout in seconds. |
+| `rate_limit_seconds` | Default cooldown in seconds after HTTP `429`. |
+| `retry_delay_seconds` | Delay between key-rotation attempts in seconds (context-cancellable). |
+| `default_params` | Provider-specific default payload parameters. |
+| `error_rules` | Rules `{ status, keywords, backoff_seconds }` mapping status codes or case-insensitive error substrings to key cooldown durations. |
+| `models` | Models grouped by task type (e.g., `text/chat`, `audio/tts`, `audio/stt`, `guard`). Each entry is an object with `id`, optional `reasoning` boolean, and model metadata. |
+
+### `config/env.json`
+
+Keep this file private (listed in `.gitignore` and `.dockerignore`):
+
+```json
+{
+  "reload_token": "replace-with-a-strong-random-token",
+  "keys": {
+    "example-cloud": ["sk-key-1", "sk-key-2"]
+  }
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `reload_token` | Bearer token required by `POST /reload` and `POST /providers`. If unset/empty, those endpoints return `503`. |
+| `keys` | Map of provider name to an array of API keys rotated across requests. Not required for providers with `auth.type: "none"`. |
 
 ---
 
@@ -108,7 +169,7 @@ Holds your API keys and model lists per provider. Structure:
 
 ### `POST /prompt`
 
-Queue a new AI job. Returns immediately with a job ID.
+Enqueue a new AI job and return immediately.
 
 **Request body:**
 
@@ -116,23 +177,26 @@ Queue a new AI job. Returns immediately with a job ID.
 {
   "origin": 1,
   "prompt": "Explain how TCP works",
-  "task_type": "text",
+  "task_type": "text/chat",
   "response_type": "json",
+  "reasoning": false,
   "maxtoken": 500,
   "mintoken": null
 }
 ```
 
-| Field          | Type              | Required | Description |
-|----------------|-------------------|----------|-------------|
-| `origin`       | `int` (1–3)       | Yes      | Priority: `1` = highest, `3` = lowest |
-| `prompt`       | `string` or `array` | Yes    | Plain string or OpenAI-style message array |
-| `task_type`    | `string`          | No       | `"text"` (default) or `"coding"` |
-| `response_type`| `string`          | No       | `"json"` (default) or `"text"` |
-| `maxtoken`     | `int`             | No       | Guardrail — tells the AI not to exceed this token count |
-| `mintoken`     | `int`             | No       | Optional minimum token hint |
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `origin` | `int` (`1`–`3`) | Yes | Priority: `1` = highest, `3` = lowest. |
+| `prompt` | `string` or `array` | Yes | Plain string or OpenAI-style message array. |
+| `task_type` | `string` | No | Model category to route to; defaults to `"text/chat"` (e.g., `"text/chat"`, `"audio/tts"`, `"audio/stt"`, `"guard"`). |
+| `response_type` | `string` | No | Output format; defaults to `"json"`. |
+| `reasoning` | `bool` | No | Optional filter to select reasoning-capable (`true`) or non-reasoning (`false`) models. |
+| `is_stream` | `bool` | No | Optional; `true` streams SSE (`text/event-stream`) directly on this HTTP connection instead of returning a `job_id`. Streamed jobs are not buffered in memory (`GET /response/{job_id}` returns `404`). |
+| `maxtoken` | `int` | No | Optional maximum token limit. |
+| `mintoken` | `int` | No | Optional minimum token hint. |
 
-**Response `200`:**
+**Response `200` (`is_stream: false` / omitted):**
 
 ```json
 {
@@ -141,38 +205,66 @@ Queue a new AI job. Returns immediately with a job ID.
 }
 ```
 
+**Response `200` (`is_stream: true`, `Content-Type: text/event-stream`):**
+
+No WebSocket is needed — read SSE lines over plain HTTP (e.g. `curl -N` or JS `fetch()` + `res.body.getReader()`). While waiting in the priority queue for a free slot, the server sends `: queued` keepalive comments.
+
+```text
+: queued
+
+event: meta
+data: {"job_id":"550e8400-...","provider":"example-cloud","model":"example-chat-model","trial":1}
+
+event: delta
+data: {"content":"TCP is "}
+
+event: done
+data: {"id":"...","model":"...","provider":"example-cloud","usage":{"completion_tokens":42,"completion_time":0.61,"total_tokens":58},"job_id":"550e8400-...","trials":1,"priority":1,"tried_providers":["example-cloud"]}
+```
+
+- Errors **before** the first chunk trigger silent key rotation / provider failover.
+- Errors **after** output starts emit `event: error` with `"partial": true` and close without retrying another provider.
+- Disconnecting cancels the upstream request immediately and frees the concurrency slot.
+
 ---
 
 ### `GET /response/{job_id}`
 
-Poll for job result.
+Poll for the result of a queued job.
 
-**Response `202`** — still processing, keep polling:
+**Response `202`** — still processing:
+
 ```json
-{ "status": "pending", "job_id": "550e8400-..." }
+{ "status": "pending", "job_id": "550e8400-e29b-41d4-a716-446655440000" }
 ```
 
 **Response `200`** — completed:
+
 ```json
 {
   "id": "chatcmpl-abc123",
   "content": "TCP is a connection-oriented protocol...",
-  "model": "llama-3.3-70b-versatile",
-  "provider": "groq",
+  "model": "example-chat-model",
+  "provider": "example-cloud",
   "res_type": "json",
-  "usage": { "prompt_tokens": 12, "completion_tokens": 150 },
-  "job_id": "550e8400-...",
+  "usage": {
+    "completion_tokens": 150,
+    "completion_time": 0.84,
+    "total_tokens": 162
+  },
+  "job_id": "550e8400-e29b-41d4-a716-446655440000",
   "trials": 1,
   "priority": 1,
-  "tried_providers": ["groq"]
+  "tried_providers": ["example-cloud"]
 }
 ```
 
 **Response `500`** — failed after all trials:
+
 ```json
 {
-  "error": "failed after max trials: groq: rate limit; cohere: timeout",
-  "job_id": "550e8400-..."
+  "error": "failed after max trials: ...",
+  "job_id": "550e8400-e29b-41d4-a716-446655440000"
 }
 ```
 
@@ -180,45 +272,73 @@ Poll for job result.
 
 ### `GET /status`
 
-Live health snapshot of the server.
+Returns live server status, current queue size, and per-provider capacity and key availability.
 
-**Response `200`:**
-```json
-{
-  "status": "online",
-  "queue_size": 3,
-  "providers": {
-    "groq": {
-      "active_requests": 2,
-      "max_concurrency": 12,
-      "has_space": true,
-      "total_keys": 4,
-      "rate_limited_keys": 0,
-      "available_keys": 4
-    }
-  }
-}
+---
+
+### `POST /reload`
+
+Reloads `config/providers.json` and `config/env.json` from disk without restarting the server.
+
+- Requires `Authorization: Bearer <reload_token>`.
+- Returns **`503 Service Unavailable`** if `reload_token` is unset ("no token, no reload").
+- Returns **`401 Unauthorized`** if the token is missing or invalid.
+
+```bash
+curl -X POST http://localhost:8000/reload \
+  -H "Authorization: Bearer $RELOAD_TOKEN"
 ```
 
 ---
 
-## Running the server
+### `POST /providers`
 
-### Option 1 — Run directly with Go
+Upserts a provider configuration and optional API keys, then hot-reloads the running server.
+
+- Requires `Authorization: Bearer <reload_token>` (same `503` / `401` behavior as `POST /reload`).
+- Accepts `name`, `provider` object, and optional `api_keys` array.
+- Merges models by `id` and deduplicates API keys.
+- Validates the resulting config, writes atomically (temp file + rename) inside `config/`, and auto-reloads.
 
 ```bash
-# From the project root
-go run .
+curl -X POST http://localhost:8000/providers \
+  -H "Authorization: Bearer $RELOAD_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "example-cloud",
+    "provider": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "https://api.example.com/v1/chat/completions",
+      "auth": { "type": "header", "header": "Authorization", "prefix": "Bearer " },
+      "max_concurrency": 8,
+      "weight": 0.50,
+      "timeout_seconds": 30,
+      "models": {
+        "text/chat": [{ "id": "new-model-id", "reasoning": false }]
+      }
+    },
+    "api_keys": ["sk-new-key"]
+  }'
 ```
 
-### Option 2 — Build a binary and run it
+---
+
+## Local development & testing
 
 ```bash
+# Run directly
+go run .
+
+# Run tests with race detector
+go test -race ./...
+
+# Build binary
 go build -o ais_server .
 ./ais_server
 ```
 
-The server starts on port **8000**. Both `ai.json` and `.env` must be in the same directory you run from.
+The server listens on port **8000** and expects `config/providers.json` and `config/env.json` relative to the working directory.
 
 ---
 
@@ -227,50 +347,38 @@ The server starts on port **8000**. Both `ai.json` and `.env` must be in the sam
 ### 1. Build the image
 
 ```bash
-docker build -t ais-server .
+docker build -t hkai-ai:latest .
 ```
 
-The final image is ~15–20 MB (built on `FROM scratch` — no OS inside).
+The image uses a `FROM scratch` final stage (~15–20 MB) containing the static `ais_server` binary and `/etc/ssl/certs/ca-certificates.crt` from the `golang:1.26` builder stage so outbound HTTPS calls pass TLS verification. `config/env.json` is excluded via `.dockerignore` and never baked into the image.
 
 ### 2. Run the container
 
 ```bash
-docker run -d \
-  --name ais \
-  --restart unless-stopped \
-  -p 8000:8000 \
-  -v $(pwd)/ai.json:/ai.json:ro \
-  -v $(pwd)/.env:/.env:ro \
-  ais-server
+./docker.sh
 ```
 
-| Flag | Purpose |
-|------|---------|
-| `-d` | Run in background (detached) |
-| `--restart unless-stopped` | Auto-restart on crash or VM reboot |
-| `-p 8000:8000` | Expose port 8000 to the host |
-| `-v $(pwd)/ai.json:/ai.json:ro` | Mount your config into the container (read-only) |
-| `-v $(pwd)/.env:/.env:ro` | Mount your env file (read-only) |
+Or run directly:
 
-> `ai.json` and `.env` are **never baked into the image** — they are mounted at runtime so your API keys stay off Docker Hub.
+```bash
+docker run \
+  -p 8000:8000 \
+  --name ais_server \
+  -v "$(pwd)/config:/app/config" \
+  hkai-ai:latest
+```
+
+> **Why mount `config/` writable instead of mounting a single file?**
+> `POST /providers` updates configuration atomically by writing a temporary file and renaming it inside `/app/config`. Mounting a single file directly causes Docker to fail atomic renames with `EBUSY`.
 
 ### 3. Useful Docker commands
 
 ```bash
-# View live logs
-docker logs -f ais
-
-# Check memory and CPU usage
-docker stats ais
-
-# Stop the container
-docker stop ais
-
-# Start it again
-docker start ais
-
-# Remove it completely
-docker rm -f ais
+docker logs -f ais_server
+docker stats ais_server
+docker stop ais_server
+docker start ais_server
+docker rm -f ais_server
 ```
 
 ---
@@ -281,18 +389,18 @@ docker rm -f ais
 # 1. Submit a job
 JOB=$(curl -s -X POST http://localhost:8000/prompt \
   -H "Content-Type: application/json" \
-  -d '{"origin": 1, "prompt": "What is 2+2?", "task_type": "text", "response_type": "text"}')
+  -d '{"origin": 1, "prompt": "What is 2+2?", "task_type": "text/chat", "response_type": "json"}')
 
-echo $JOB
+echo "$JOB"
 # {"job_id":"550e8400-...","status":"pending"}
 
-JOB_ID=$(echo $JOB | python3 -c "import sys,json; print(json.load(sys.stdin)['job_id'])")
+JOB_ID=$(echo "$JOB" | python3 -c "import sys,json; print(json.load(sys.stdin)['job_id'])")
 
 # 2. Poll until done
 while true; do
-  RESULT=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/response/$JOB_ID)
-  if [ "$RESULT" = "200" ]; then
-    curl -s http://localhost:8000/response/$JOB_ID | python3 -m json.tool
+  STATUS=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:8000/response/$JOB_ID")
+  if [ "$STATUS" = "200" ]; then
+    curl -s "http://localhost:8000/response/$JOB_ID" | python3 -m json.tool
     break
   fi
   echo "Still pending..."

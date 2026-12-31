@@ -37,10 +37,16 @@ func NormalizeUsage(raw interface{}, completionTime float64) map[string]interfac
 	}
 
 	// ── Gemini format ───────────────────────────────────────────────────────────
-	// { output_tokens, total_tokens }
+	// Non-streaming: { output_tokens, total_tokens }
+	// Interactions SSE: { total_output_tokens, total_tokens }
 	if _, hasOutputTokens := m["output_tokens"]; hasOutputTokens {
 		result["completion_tokens"] = intFromMap(m, "output_tokens")
-		result["total_tokens"]      = intFromMap(m, "total_tokens")
+		result["total_tokens"] = intFromMap(m, "total_tokens")
+		return result
+	}
+	if _, hasTotalOutput := m["total_output_tokens"]; hasTotalOutput {
+		result["completion_tokens"] = intFromMap(m, "total_output_tokens")
+		result["total_tokens"] = intFromMap(m, "total_tokens")
 		return result
 	}
 

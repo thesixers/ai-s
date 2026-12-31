@@ -1,7 +1,7 @@
 package main
 
 import (
-	"ais/providers"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -13,20 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// ─── Constants ────────────────────────────────────────────────────────────────
-
 const (
-	configFile     = "ai.json"
-	listenAddr     = ":8001"
-	jobTTL         = 15 * time.Minute // how long completed/failed jobs are kept in memory
-	cleanupEvery   = 1 * time.Minute  // how often the cleanup goroutine runs
-	slotsPerKeyDefault = 2            // concurrent requests per API key (default)
+	maxPromptBodyBytes = 4 << 20 // 4 MiB
+	maxAdminBodyBytes  = 1 << 20 // 1 MiB
 )
-
-// Groq is fastest so it gets more slots per key than other providers.
-var slotsPerKey = map[string]int{
-	"groq": 3,
-}
 
 // ─── JobDB ────────────────────────────────────────────────────────────────────
 
@@ -48,7 +38,7 @@ func NewJobDB() *JobDB {
 	return &JobDB{jobs: make(map[string]*JobRecord)}
 }
 
-// CreatePending creates a new job record in pending state and returns its ID.
+// CreatePending creates a new job record in pending state.
 func (db *JobDB) CreatePending(id string) {
 	db.mu.Lock()
 	db.jobs[id] = &JobRecord{Status: "pending", CreatedAt: time.Now()}
@@ -65,21 +55,31 @@ func (db *JobDB) SetCompleted(id string, result map[string]interface{}) {
 	db.mu.Unlock()
 }
 
-// SetFailed marks a job as failed with a combined error message.
+// SetFailed marks a job as failed after exhausting retry trials.
 func (db *JobDB) SetFailed(id string, errors []string) {
+	db.SetFailedDetail(id, fmt.Sprintf("failed after max trials: %s", strings.Join(errors, "; ")))
+}
+
+// SetFailedDetail marks a job as failed with a specific detail message.
+func (db *JobDB) SetFailedDetail(id, detail string) {
 	db.mu.Lock()
 	if rec, ok := db.jobs[id]; ok {
 		rec.Status = "failed"
-		rec.Detail = fmt.Sprintf("failed after max trials: %s", strings.Join(errors, "; "))
+		rec.Detail = detail
 	}
 	db.mu.Unlock()
 }
 
-// Get returns the record for a job id, or nil if not found.
+// Get returns a snapshot copy of the record for a job id, or nil if not found.
 func (db *JobDB) Get(id string) *JobRecord {
 	db.mu.RLock()
 	defer db.mu.RUnlock()
-	return db.jobs[id]
+	rec, ok := db.jobs[id]
+	if !ok {
+		return nil
+	}
+	cp := *rec
+	return &cp
 }
 
 // IsTerminal returns true if the job is in a completed or failed state.
@@ -90,36 +90,115 @@ func (db *JobDB) IsTerminal(id string) bool {
 	return ok && (rec.Status == "completed" || rec.Status == "failed")
 }
 
-// Cleanup removes job records older than the TTL to prevent memory leaks.
-func (db *JobDB) Cleanup(ttl time.Duration) {
+// Cleanup removes job records older than the TTL and returns the number purged.
+func (db *JobDB) Cleanup(ttl time.Duration) int {
 	cutoff := time.Now().Add(-ttl)
+	deleted := 0
 	db.mu.Lock()
 	for id, rec := range db.jobs {
 		if rec.CreatedAt.Before(cutoff) {
 			delete(db.jobs, id)
+			deleted++
 		}
 	}
 	db.mu.Unlock()
+	return deleted
 }
 
-// ─── Request & Response Types ─────────────────────────────────────────────────
+// ─── AuthState ────────────────────────────────────────────────────────────────
+
+// AuthState stores the live Bearer token used to protect admin endpoints.
+type AuthState struct {
+	mu          sync.RWMutex
+	reloadToken string
+}
+
+func NewAuthState(token string) *AuthState {
+	return &AuthState{reloadToken: strings.TrimSpace(token)}
+}
+
+func (a *AuthState) GetToken() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.reloadToken
+}
+
+func (a *AuthState) SetToken(token string) {
+	a.mu.Lock()
+	a.reloadToken = strings.TrimSpace(token)
+	a.mu.Unlock()
+}
+
+// requireAdminToken protects admin endpoints with constant-time Bearer token comparison.
+// If no reload_token is configured, it fails closed with 503 Service Unavailable.
+func requireAdminToken(getToken func() string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		expected := strings.TrimSpace(getToken())
+		if expected == "" {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error": "admin endpoints disabled: reload_token is not configured",
+			})
+			return
+		}
+
+		const bearerPrefix = "Bearer "
+		authHeader := r.Header.Get("Authorization")
+		if !strings.HasPrefix(authHeader, bearerPrefix) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "unauthorized",
+			})
+			return
+		}
+
+		provided := strings.TrimPrefix(authHeader, bearerPrefix)
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{
+				"error": "unauthorized",
+			})
+			return
+		}
+
+		next(w, r)
+	}
+}
+
+// ─── Request Types ────────────────────────────────────────────────────────────
+
+// streamKeepAliveInterval controls how often SSE comment heartbeats are flushed while waiting/idle.
+var streamKeepAliveInterval = 10 * time.Second
 
 // PromptRequest is the JSON body for POST /prompt.
 type PromptRequest struct {
-	Origin       int         `json:"origin"`       // Priority: 1 (highest) to 3 (lowest)
-	Prompt       interface{} `json:"prompt"`       // string or array of chat messages
-	MaxToken     *int        `json:"maxtoken"`     // optional token guardrail
-	MinToken     *int        `json:"mintoken"`     // optional minimum tokens
-	TaskType     string      `json:"task_type"`    // "text" or "coding"
-	ResponseType string      `json:"response_type"` // "json" or "text"
+	Origin       int         `json:"origin"`        // Priority: 1 (highest) to 3 (lowest)
+	Prompt       interface{} `json:"prompt"`        // non-empty string or non-empty array of messages
+	MaxToken     *int        `json:"maxtoken"`      // optional token guardrail
+	MinToken     *int        `json:"mintoken"`      // optional minimum tokens
+	TaskType     string      `json:"task_type"`     // default "text/chat"
+	ResponseType string      `json:"response_type"` // default "json"
+	Reasoning    *bool       `json:"reasoning"`     // optional: true, false, or omitted (any)
+	IsStream     bool        `json:"is_stream"`     // optional: true streams SSE on the same connection
+}
+
+func isValidPrompt(p interface{}) bool {
+	if p == nil {
+		return false
+	}
+	switch v := p.(type) {
+	case string:
+		return strings.TrimSpace(v) != ""
+	case []interface{}:
+		return len(v) > 0
+	default:
+		return true
+	}
 }
 
 // ─── HTTP Handlers ────────────────────────────────────────────────────────────
 
-// handlePrompt accepts a new job request, queues it, and immediately returns the job ID.
-// The client should then poll GET /response/{job_id} to retrieve the result.
+// handlePrompt validates and queues a prompt request, returning the job ID immediately.
 func handlePrompt(scheduler *Scheduler, db *JobDB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxPromptBodyBytes)
 		var req PromptRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{
@@ -128,7 +207,6 @@ func handlePrompt(scheduler *Scheduler, db *JobDB) http.HandlerFunc {
 			return
 		}
 
-		// Validate origin (priority)
 		if req.Origin < 1 || req.Origin > 3 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{
 				"error": "origin must be between 1 and 3",
@@ -136,15 +214,36 @@ func handlePrompt(scheduler *Scheduler, db *JobDB) http.HandlerFunc {
 			return
 		}
 
-		// Default task_type and response_type if not provided
-		if req.TaskType == "" {
-			req.TaskType = "text"
+		if !isValidPrompt(req.Prompt) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "prompt must not be empty",
+			})
+			return
 		}
+
+		req.TaskType = strings.TrimSpace(req.TaskType)
+		if req.TaskType == "" {
+			req.TaskType = "text/chat"
+		}
+		req.ResponseType = strings.TrimSpace(req.ResponseType)
 		if req.ResponseType == "" {
 			req.ResponseType = "json"
 		}
 
+		if !scheduler.HasAnyCapableProvider(req.TaskType, req.Reasoning) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": fmt.Sprintf("no active provider supports task_type=%q (reasoning=%s)", req.TaskType, formatReasoning(req.Reasoning)),
+			})
+			return
+		}
+
 		jobID := uuid.New().String()
+
+		if req.IsStream {
+			streamPrompt(w, r, scheduler, jobID, req)
+			return
+		}
+
 		db.CreatePending(jobID)
 
 		job := &Job{
@@ -155,14 +254,15 @@ func handlePrompt(scheduler *Scheduler, db *JobDB) http.HandlerFunc {
 			Priority:     req.Origin,
 			TaskType:     req.TaskType,
 			ResponseType: req.ResponseType,
+			Reasoning:    req.Reasoning,
 			ArrivalTime:  time.Now(),
 			TriedProvs:   make(map[string]bool),
 		}
 
 		scheduler.Enqueue(job)
 
-		log.Printf("[server] queued job %s (priority=%d, task=%s, queue_size=%d)",
-			jobID, req.Origin, req.TaskType, scheduler.QueueSize())
+		log.Printf("[server] queued job %s (priority=%d, task=%s, reasoning=%s, queue_size=%d)",
+			jobID, req.Origin, req.TaskType, formatReasoning(req.Reasoning), scheduler.QueueSize())
 
 		writeJSON(w, http.StatusOK, map[string]string{
 			"job_id": jobID,
@@ -171,10 +271,86 @@ func handlePrompt(scheduler *Scheduler, db *JobDB) http.HandlerFunc {
 	}
 }
 
+func streamPrompt(w http.ResponseWriter, r *http.Request, scheduler *Scheduler, jobID string, req PromptRequest) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error": "streaming is not supported by this response writer",
+		})
+		return
+	}
+
+	events := make(chan StreamEvent, 64)
+	job := &Job{
+		ID:           jobID,
+		Prompt:       req.Prompt,
+		MaxToken:     req.MaxToken,
+		MinToken:     req.MinToken,
+		Priority:     req.Origin,
+		TaskType:     req.TaskType,
+		ResponseType: req.ResponseType,
+		Reasoning:    req.Reasoning,
+		IsStream:     true,
+		Ctx:          r.Context(),
+		Events:       events,
+		ArrivalTime:  time.Now(),
+		TriedProvs:   make(map[string]bool),
+	}
+
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-cache")
+	h.Set("Connection", "keep-alive")
+	h.Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	_, _ = fmt.Fprint(w, ": queued\n\n")
+	flusher.Flush()
+
+	scheduler.Enqueue(job)
+	log.Printf("[server] queued stream job %s (priority=%d, task=%s, reasoning=%s, queue_size=%d)",
+		jobID, req.Origin, req.TaskType, formatReasoning(req.Reasoning), scheduler.QueueSize())
+
+	keepAlive := time.NewTicker(streamKeepAliveInterval)
+	defer keepAlive.Stop()
+
+	gotMeta := false
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepAlive.C:
+			comment := ": queued\n\n"
+			if gotMeta {
+				comment = ": keepalive\n\n"
+			}
+			if _, err := fmt.Fprint(w, comment); err != nil {
+				return
+			}
+			flusher.Flush()
+		case ev, open := <-events:
+			if !open {
+				return
+			}
+			if ev.Event == "meta" {
+				gotMeta = true
+			}
+			payload, err := json.Marshal(ev.Data)
+			if err != nil {
+				log.Printf("[server] failed to encode stream event for %s: %v", jobID, err)
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, payload); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
 // handleResponse is the polling endpoint. Returns 202 while pending, 200 when done, 500 on failure.
 func handleResponse(db *JobDB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Go 1.22+ supports path wildcards: /response/{job_id}
 		jobID := r.PathValue("job_id")
 		if jobID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing job_id"})
@@ -189,7 +365,6 @@ func handleResponse(db *JobDB) http.HandlerFunc {
 
 		switch rec.Status {
 		case "pending":
-			// 202 Accepted tells the client to keep polling
 			writeJSON(w, http.StatusAccepted, map[string]string{
 				"status": "pending",
 				"job_id": jobID,
@@ -205,25 +380,115 @@ func handleResponse(db *JobDB) http.HandlerFunc {
 	}
 }
 
-// handleStatus returns a live snapshot of the queue and all provider states.
-func handleStatus(scheduler *Scheduler, provs map[string]providers.Provider) http.HandlerFunc {
+// handleStatus returns a live snapshot of the queue and all currently active provider states.
+func handleStatus(scheduler *Scheduler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		providerStatus := make(map[string]interface{})
-		for name, p := range provs {
-			providerStatus[name] = p.GetStatus()
-		}
+		providerStatus := scheduler.ProviderSnapshots()
 
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"status":     "online",
-			"queue_size": scheduler.QueueSize(),
-			"providers":  providerStatus,
+			"status":           "online",
+			"queue_size":       scheduler.QueueSize(),
+			"active_providers": len(providerStatus),
+			"providers":        providerStatus,
 		})
 	}
 }
 
+// handleReload re-reads and validates config/providers.json and config/env.json, then atomically
+// swaps the active providers on the scheduler without dropping queued or in-flight jobs.
+func handleReload(store *ConfigStore, scheduler *Scheduler, authState *AuthState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pf, ef, provs, warnings, err := store.Load()
+		if err != nil {
+			status := http.StatusInternalServerError
+			if isValidationError(err) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		scheduler.SwapProviders(provs, pf.Server.MaxTrials)
+		authState.SetToken(ef.ReloadToken)
+
+		names := sortedMapKeys(provs)
+		for _, warn := range warnings {
+			log.Printf("[reload] warning: %s", warn)
+		}
+		log.Printf("[reload] reloaded %d active provider(s): %s", len(names), strings.Join(names, ", "))
+
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":    "reloaded",
+			"providers": names,
+			"warnings":  nonNilStrings(warnings),
+		})
+	}
+}
+
+// handleUpsertProvider creates or updates a provider entry and/or appends deduplicated API keys,
+// atomically persists the config files, and hot-reloads the scheduler.
+func handleUpsertProvider(store *ConfigStore, scheduler *Scheduler, authState *AuthState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxAdminBodyBytes)
+		var req UpsertProviderRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error": "invalid request body: " + err.Error(),
+			})
+			return
+		}
+
+		res, err := store.UpsertProviderAndBuild(req)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if isValidationError(err) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		scheduler.SwapProviders(res.Providers, res.Server.MaxTrials)
+		authState.SetToken(res.ReloadToken)
+
+		for _, warn := range res.Warnings {
+			log.Printf("[providers] warning: %s", warn)
+		}
+
+		statusCode := http.StatusOK
+		statusLabel := "updated"
+		if res.Created {
+			statusCode = http.StatusCreated
+			statusLabel = "created"
+		}
+
+		log.Printf("[providers] %s provider %q (added_keys=%d, active_providers=%d)",
+			statusLabel, res.Name, res.AddedKeys, len(res.Providers))
+
+		writeJSON(w, statusCode, map[string]interface{}{
+			"status":     statusLabel,
+			"provider":   res.Name,
+			"created":    res.Created,
+			"added_keys": res.AddedKeys,
+			"reloaded":   true,
+			"warnings":   nonNilStrings(res.Warnings),
+		})
+	}
+}
+
+// buildMux constructs the HTTP route mux so main() and tests share identical routing.
+func buildMux(store *ConfigStore, scheduler *Scheduler, db *JobDB, authState *AuthState) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /prompt", handlePrompt(scheduler, db))
+	mux.HandleFunc("GET /response/{job_id}", handleResponse(db))
+	mux.HandleFunc("GET /status", handleStatus(scheduler))
+	mux.HandleFunc("POST /reload", requireAdminToken(authState.GetToken, handleReload(store, scheduler, authState)))
+	mux.HandleFunc("POST /providers", requireAdminToken(authState.GetToken, handleUpsertProvider(store, scheduler, authState)))
+	return mux
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-// writeJSON serializes v as JSON and writes it with the given status code.
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -232,122 +497,60 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	}
 }
 
+func nonNilStrings(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
 func main() {
-	// Load ai.json configuration
-	cfg, err := LoadConfig(configFile)
+	store := NewConfigStore(defaultProvidersPath, defaultEnvPath)
+
+	pf, ef, provs, warnings, err := store.Load()
 	if err != nil {
 		log.Fatalf("[startup] failed to load config: %v", err)
 	}
-
-	// Initialize providers from configuration
-	provs := buildProviders(cfg)
-	if len(provs) == 0 {
-		log.Fatal("[startup] no providers could be initialized — check ai.json")
+	for _, warn := range warnings {
+		log.Printf("[startup] warning: %s", warn)
 	}
 
-	// Initialize the job database and scheduler
-	db := NewJobDB()
-	scheduler := NewScheduler(provs)
+	if len(provs) == 0 {
+		log.Printf("[startup] warning: 0 active providers initialized — requests will fail until providers are configured and reloaded")
+	}
 
-	// Start scheduler dispatch loop in background
+	authState := NewAuthState(ef.ReloadToken)
+	if authState.GetToken() == "" {
+		log.Printf("[startup] warning: reload_token is not set in %s — admin endpoints (/reload, /providers) will return 503", defaultEnvPath)
+	}
+
+	db := NewJobDB()
+	scheduler := NewScheduler(provs, pf.Server.MaxTrials)
+
 	go scheduler.Run(db)
 
-	// Start memory cleanup goroutine
+	jobTTL := time.Duration(pf.Server.JobTTLMinutes) * time.Minute
+	cleanupEvery := time.Duration(pf.Server.CleanupIntervalSeconds) * time.Second
 	go func() {
 		ticker := time.NewTicker(cleanupEvery)
 		defer ticker.Stop()
 		for range ticker.C {
-			db.Cleanup(jobTTL)
-			log.Printf("[cleanup] purged jobs older than %v", jobTTL)
+			if deleted := db.Cleanup(jobTTL); deleted > 0 {
+				log.Printf("[cleanup] purged %d job(s) older than %v", deleted, jobTTL)
+			}
 		}
 	}()
 
-	// Register HTTP routes (Go 1.22+ method+path matching)
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /prompt", handlePrompt(scheduler, db))
-	mux.HandleFunc("GET /response/{job_id}", handleResponse(db))
-	mux.HandleFunc("GET /status", handleStatus(scheduler, provs))
+	mux := buildMux(store, scheduler, db, authState)
 
+	listenAddr := fmt.Sprintf(":%d", pf.Server.Port)
+	activeNames := sortedMapKeys(provs)
 	log.Printf("[startup] Multi-AI Coordinator listening on %s", listenAddr)
-	log.Printf("[startup] initialized %d provider(s): %s", len(provs), providerNames(provs))
+	log.Printf("[startup] initialized %d active provider(s): %s", len(activeNames), strings.Join(activeNames, ", "))
 
 	if err := http.ListenAndServe(listenAddr, mux); err != nil {
 		log.Fatalf("[server] fatal error: %v", err)
 	}
-}
-
-// buildProviders creates a Provider instance for each entry in the config.
-func buildProviders(cfg *Config) map[string]providers.Provider {
-	provs := make(map[string]providers.Provider)
-
-	type entry struct {
-		name   string
-		config providers.ProviderConfig
-		build  func(providers.ProviderConfig, int) providers.Provider
-	}
-
-	entries := []entry{
-		{"groq", toProviderConfig(cfg.Groq), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewGroqProvider(c, s)
-		}},
-		{"cohere", toProviderConfig(cfg.Cohere), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewCohereProvider(c, s)
-		}},
-		{"deepseek", toProviderConfig(cfg.DeepSeek), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewDeepSeekProvider(c, s)
-		}},
-		{"mistral", toProviderConfig(cfg.Mistral), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewMistralProvider(c, s)
-		}},
-		{"openrouter", toProviderConfig(cfg.OpenRouter), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewOpenRouterProvider(c, s)
-		}},
-		{"gemini", toProviderConfig(cfg.Gemini), func(c providers.ProviderConfig, s int) providers.Provider {
-			return providers.NewGeminiProvider(c, s)
-		}},
-	}
-
-	for _, e := range entries {
-		if len(e.config.APIKeys) == 0 {
-			log.Printf("[startup] skipping %s — no API keys in config", e.name)
-			continue
-		}
-		slots := slotsPerKey[e.name]
-		if slots == 0 {
-			slots = slotsPerKeyDefault
-		}
-		p := e.build(e.config, slots)
-		provs[e.name] = p
-		log.Printf("[startup] initialized %s (%d key(s), %d slots/key, max_concurrency=%d)",
-			e.name, len(e.config.APIKeys), slots, slots*len(e.config.APIKeys))
-	}
-
-	return provs
-}
-
-// toProviderConfig converts the main package's Config types into providers.ProviderConfig.
-func toProviderConfig(cfg ProviderConfig) providers.ProviderConfig {
-	models := make(map[string][]providers.ModelEntry)
-	for taskType, entries := range cfg.Models {
-		var converted []providers.ModelEntry
-		for _, m := range entries {
-			converted = append(converted, providers.ModelEntry{Name: m.Name, ID: m.ID})
-		}
-		models[taskType] = converted
-	}
-	return providers.ProviderConfig{
-		Models:  models,
-		APIKeys: cfg.APIKeys,
-	}
-}
-
-// providerNames returns a comma-separated list of provider names.
-func providerNames(provs map[string]providers.Provider) string {
-	names := make([]string, 0, len(provs))
-	for name := range provs {
-		names = append(names, name)
-	}
-	return strings.Join(names, ", ")
 }

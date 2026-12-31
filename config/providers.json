@@ -1,0 +1,1162 @@
+{
+  "server": {
+    "port": 8000,
+    "job_ttl_minutes": 15,
+    "cleanup_interval_seconds": 60,
+    "max_trials": 4
+  },
+  "defaults": {
+    "timeout_seconds": 30,
+    "rate_limit_seconds": 60,
+    "retry_delay_seconds": 2
+  },
+  "providers": {
+    "groq": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+      "max_concurrency": 39,
+      "weight": 0.6,
+      "models": {
+        "text/chat": [
+          {
+            "id": "openai/gpt-oss-20b",
+            "reasoning": true,
+            "context_length": 131072,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "openai/gpt-oss-120b",
+            "reasoning": true,
+            "context_length": 131072,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "reasoning": true,
+            "context_length": 131072,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "allam-2-7b",
+            "reasoning": false,
+            "context_length": 4096,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": false,
+            "json_mode": true
+          }
+        ],
+        "audio/stt": [
+          {
+            "id": "whisper-large-v3-turbo",
+            "context_length": 448,
+            "input_modalities": [
+              "audio"
+            ],
+            "output_modalities": [
+              "transcription"
+            ]
+          },
+          {
+            "id": "whisper-large-v3",
+            "context_length": 448,
+            "input_modalities": [
+              "audio"
+            ],
+            "output_modalities": [
+              "transcription"
+            ]
+          }
+        ],
+        "audio/tts": [
+          {
+            "id": "canopylabs/orpheus-v1-english",
+            "context_length": 4000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "speech"
+            ]
+          },
+          {
+            "id": "canopylabs/orpheus-arabic-saudi",
+            "context_length": 4000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "speech"
+            ]
+          }
+        ],
+        "guard": [
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "reasoning": true,
+            "context_length": 131072,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "meta-llama/llama-prompt-guard-2-86m",
+            "reasoning": false,
+            "context_length": 512,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": false,
+            "json_mode": true
+          },
+          {
+            "id": "meta-llama/llama-prompt-guard-2-22m",
+            "context_length": 512,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          }
+        ]
+      }
+    },
+    "deepseek": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "https://api.deepseek.com/chat/completions",
+      "max_concurrency": 2,
+      "weight": 0.15,
+      "models": {
+        "text/chat": [
+          {
+            "id": "deepseek-flash",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          },
+          {
+            "id": "deepseek-v4-pro",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ]
+          }
+        ]
+      }
+    },
+    "gemini": {
+      "enabled": true,
+      "driver": "gemini_interactions",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/interactions",
+      "auth": {
+        "type": "header",
+        "header": "x-goog-api-key",
+        "prefix": ""
+      },
+      "max_concurrency": 2,
+      "weight": 0.1,
+      "error_rules": [
+        {
+          "status": 429,
+          "keywords": [
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "ratelimit",
+            "quota",
+            "resource_exhausted"
+          ],
+          "backoff_seconds": 60
+        }
+      ],
+      "models": {
+        "text/chat": [
+          {
+            "id": "gemini-2.5-flash",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-2.5-flash-lite",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-2.5-pro",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-flash-latest",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-flash-lite-latest",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-pro-latest",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3-flash-preview",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.1-flash-lite",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.1-flash-lite-preview",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.1-pro-preview",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.1-pro-preview-customtools",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.5-flash",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.5-flash-lite",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.6-flash",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.7-flash",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-3.8-flash",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-4-argon",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-4-carbon",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-4-hydrogen",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-4-neon",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-4-helium",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-helium",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-omni-flash-preview",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-omni-1.1-flash",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-omni-1.2-flash",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemma-4-31b-it",
+            "reasoning": true,
+            "context_length": 262144
+          },
+          {
+            "id": "gemma-4-26b-a4b-it",
+            "reasoning": true,
+            "context_length": 262144
+          }
+        ],
+        "audio/tts": [
+          {
+            "id": "gemini-2.5-flash-preview-tts",
+            "context_length": 8192
+          },
+          {
+            "id": "gemini-2.5-pro-preview-tts",
+            "context_length": 8192
+          },
+          {
+            "id": "gemini-3.1-flash-tts-preview",
+            "context_length": 8192
+          },
+          {
+            "id": "gemini-3.8-flash-lite-tts",
+            "context_length": 8192
+          },
+          {
+            "id": "gemini-3.8-flash-tts",
+            "context_length": 8192
+          }
+        ],
+        "audio/stt": [
+          {
+            "id": "gemini-3.5-transcribe",
+            "context_length": 98304
+          },
+          {
+            "id": "gemini-transcribe-1",
+            "context_length": 1048576
+          }
+        ],
+        "audio/live": [
+          {
+            "id": "gemini-2.5-flash-native-audio-latest",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-2.5-flash-native-audio-preview-09-2025",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-2.5-flash-native-audio-preview-12-2025",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3.1-flash-live-preview",
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3.5-live-translate-preview",
+            "context_length": 16384
+          },
+          {
+            "id": "gemini-3.5-transcribe-live",
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3.8-live",
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3.8-live-extended-thinking",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-4-live",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-4-live-translate",
+            "context_length": 16384
+          },
+          {
+            "id": "gemini-live-1",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-live-duplex-1",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-robotics-er-2-streaming-preview",
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-transcribe-live-1",
+            "context_length": 32768
+          }
+        ],
+        "image": [
+          {
+            "id": "gemini-2.5-flash-image",
+            "context_length": 32768
+          },
+          {
+            "id": "gemini-3-pro-image",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3-pro-image-preview",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-3.1-flash-image",
+            "reasoning": true,
+            "context_length": 65536
+          },
+          {
+            "id": "gemini-3.1-flash-image-preview",
+            "reasoning": true,
+            "context_length": 65536
+          },
+          {
+            "id": "gemini-3.1-flash-lite-image",
+            "reasoning": true,
+            "context_length": 65536
+          },
+          {
+            "id": "gemini-nano-banana-2.1",
+            "reasoning": true,
+            "context_length": 65536
+          },
+          {
+            "id": "gemini-nano-banana-3",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "nano-banana-pro-preview",
+            "reasoning": true,
+            "context_length": 131072
+          }
+        ],
+        "music": [
+          {
+            "id": "lyria-3-clip-preview",
+            "context_length": 1048576
+          },
+          {
+            "id": "lyria-3-pro-preview",
+            "context_length": 1048576
+          },
+          {
+            "id": "lyria-3.5",
+            "context_length": 1048576
+          },
+          {
+            "id": "lyria-4",
+            "reasoning": true,
+            "context_length": 1048576
+          }
+        ],
+        "video": [
+          {
+            "id": "genie-4",
+            "context_length": 1048576
+          }
+        ],
+        "embedding": [
+          {
+            "id": "gemini-embedding-001",
+            "context_length": 2048
+          },
+          {
+            "id": "gemini-embedding-2",
+            "context_length": 8192
+          },
+          {
+            "id": "gemini-embedding-2-preview",
+            "context_length": 8192
+          }
+        ],
+        "agent": [
+          {
+            "id": "antigravity-preview-05-2026",
+            "context_length": 1048576
+          },
+          {
+            "id": "antigravity-preview-09-2026",
+            "context_length": 1048576
+          },
+          {
+            "id": "antigravity-preview-latest",
+            "context_length": 1048576
+          },
+          {
+            "id": "deep-research-max-preview-04-2026",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "deep-research-preview-04-2026",
+            "reasoning": true,
+            "context_length": 1048576
+          },
+          {
+            "id": "gemini-2.5-computer-use-preview-10-2025",
+            "reasoning": true,
+            "context_length": 131072
+          },
+          {
+            "id": "gemini-robotics-er-2-preview",
+            "reasoning": true,
+            "context_length": 131072
+          }
+        ],
+        "decision": [
+          {
+            "id": "gemini-decision-1",
+            "context_length": 262144
+          },
+          {
+            "id": "gemini-decision-2",
+            "context_length": 262144
+          }
+        ],
+        "aqa": [
+          {
+            "id": "aqa",
+            "context_length": 7168
+          }
+        ]
+      }
+    },
+    "cohere": {
+      "enabled": true,
+      "driver": "cohere_v2",
+      "endpoint": "https://api.cohere.com/v2/chat",
+      "max_concurrency": 2,
+      "weight": 0.1,
+      "models": {
+        "text/chat": [
+          {
+            "id": "command-a-plus-05-2026",
+            "reasoning": true,
+            "context_length": 436000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-a-reasoning-08-2025",
+            "reasoning": true,
+            "context_length": 288768,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-a-03-2025",
+            "reasoning": false,
+            "context_length": 288000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-a-vision-07-2025",
+            "reasoning": false,
+            "context_length": 128000,
+            "tools": false,
+            "json_mode": true
+          },
+          {
+            "id": "command-a-translate-08-2025",
+            "reasoning": false,
+            "context_length": 8992,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "north-mini-code-1.0",
+            "reasoning": true,
+            "context_length": 436000,
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "north-small-translate-1.0",
+            "reasoning": false,
+            "context_length": 32768,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "command-r-plus-08-2024",
+            "reasoning": false,
+            "context_length": 128000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-r-08-2024",
+            "reasoning": false,
+            "context_length": 128000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-r7b-12-2024",
+            "reasoning": false,
+            "context_length": 132000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "command-r7b-arabic-02-2025",
+            "reasoning": false,
+            "context_length": 128000,
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "c4ai-aya-expanse-32b",
+            "context_length": 128000
+          },
+          {
+            "id": "c4ai-aya-vision-32b",
+            "reasoning": false,
+            "context_length": 16384,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "tiny-aya-global",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "tiny-aya-earth",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "tiny-aya-fire",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "tiny-aya-water",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": true,
+            "json_mode": false
+          }
+        ],
+        "audio/stt": [
+          {
+            "id": "cohere-transcribe-03-2026",
+            "context_length": 32768
+          },
+          {
+            "id": "cohere-transcribe-2.0",
+            "reasoning": false,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "cohere-transcribe-2.0-nano",
+            "reasoning": false,
+            "tools": false,
+            "json_mode": false
+          }
+        ],
+        "embedding": [
+          {
+            "id": "embed-english-light-v3.0",
+            "context_length": 512
+          },
+          {
+            "id": "embed-english-light-v3.0-image"
+          },
+          {
+            "id": "embed-english-v3.0",
+            "context_length": 512
+          },
+          {
+            "id": "embed-english-v3.0-image"
+          },
+          {
+            "id": "embed-multilingual-light-v3.0",
+            "context_length": 512
+          },
+          {
+            "id": "embed-multilingual-light-v3.0-image"
+          },
+          {
+            "id": "embed-multilingual-v3.0",
+            "context_length": 512
+          },
+          {
+            "id": "embed-multilingual-v3.0-image"
+          },
+          {
+            "id": "embed-v4.0",
+            "context_length": 8192
+          },
+          {
+            "id": "embed-v5.0-fast",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "embed-v5.0-pro",
+            "reasoning": false,
+            "context_length": 8192,
+            "tools": false,
+            "json_mode": false
+          }
+        ],
+        "rerank": [
+          {
+            "id": "rerank-english-v3.0",
+            "context_length": 4096
+          },
+          {
+            "id": "rerank-multilingual-v3.0",
+            "context_length": 4096
+          },
+          {
+            "id": "rerank-v3.5",
+            "context_length": 4096
+          },
+          {
+            "id": "rerank-v4.0-fast",
+            "context_length": 32768
+          },
+          {
+            "id": "rerank-v4.0-pro",
+            "context_length": 32768
+          },
+          {
+            "id": "rerank-v5.0-fast",
+            "reasoning": false,
+            "context_length": 32768,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "rerank-v5.0-pro",
+            "reasoning": false,
+            "context_length": 32768,
+            "tools": false,
+            "json_mode": false
+          }
+        ],
+        "parse": [
+          {
+            "id": "parse-v5.0",
+            "reasoning": false,
+            "context_length": 16384,
+            "tools": false,
+            "json_mode": false
+          },
+          {
+            "id": "parse-v5.1",
+            "reasoning": false,
+            "context_length": 16384,
+            "tools": false,
+            "json_mode": false
+          }
+        ]
+      }
+    },
+    "openrouter": {
+      "enabled": true,
+      "driver": "openai",
+      "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+      "max_concurrency": 2,
+      "weight": 0.05,
+      "error_rules": [
+        {
+          "status": 402,
+          "keywords": [
+            "insufficient credits",
+            "no credits",
+            "credit",
+            "out of credits",
+            "billing",
+            "payment",
+            "quota exceeded",
+            "usage limit"
+          ],
+          "backoff_seconds": 86400
+        },
+        {
+          "status": 429,
+          "keywords": [
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "ratelimit",
+            "rate_limited"
+          ],
+          "backoff_seconds": 60
+        }
+      ],
+      "models": {
+        "text/chat": [
+          {
+            "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "reasoning": true,
+            "context_length": 1000000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "nvidia/nemotron-3.5-lightning:free",
+            "reasoning": true,
+            "context_length": 1000000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "nvidia/nemotron-3.5-super-vl:free",
+            "reasoning": true,
+            "context_length": 1000000,
+            "input_modalities": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "z-ai/glm-5.3:free",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "google/gemma-4-31b-it:free",
+            "reasoning": true,
+            "context_length": 262144,
+            "input_modalities": [
+              "image",
+              "text",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "google/gemma-4-26b-a4b-it:free",
+            "reasoning": true,
+            "context_length": 262144,
+            "input_modalities": [
+              "image",
+              "text",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "prime-intellect/intellect-4:free",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "particle-ai/particle-1:free",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "recursive/flint-v1.1:free",
+            "reasoning": true,
+            "context_length": 262144,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "reasoning": true,
+            "context_length": 256000,
+            "input_modalities": [
+              "text",
+              "audio",
+              "image",
+              "video"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": false
+          },
+          {
+            "id": "liquid/lfm-3-1.7b:free",
+            "reasoning": true,
+            "context_length": 262144,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "~z-ai/glm-latest:free",
+            "reasoning": true,
+            "context_length": 1048576,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "~recursive/flint-latest:free",
+            "reasoning": true,
+            "context_length": 262144,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "openrouter/free",
+            "context_length": 200000,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": true
+          },
+          {
+            "id": "scaledown/toolcall:free",
+            "context_length": 1000000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true,
+            "json_mode": false
+          }
+        ],
+        "music": [
+          {
+            "id": "google/lyria-3-clip-preview",
+            "context_length": 1048576,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text",
+              "audio"
+            ],
+            "tools": false,
+            "json_mode": true
+          },
+          {
+            "id": "google/lyria-3-pro-preview",
+            "context_length": 1048576,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text",
+              "audio"
+            ],
+            "tools": false,
+            "json_mode": true
+          },
+          {
+            "id": "google/lyria-4",
+            "context_length": 1048576,
+            "input_modalities": [
+              "text",
+              "audio"
+            ],
+            "output_modalities": [
+              "text",
+              "audio"
+            ],
+            "tools": false,
+            "json_mode": true
+          }
+        ]
+      }
+    },
+    "mistral": {
+      "enabled": false,
+      "driver": "openai",
+      "endpoint": "https://api.mistral.ai/v1/chat/completions",
+      "max_concurrency": 2,
+      "weight": 0,
+      "default_params": {
+        "temperature": 0.7
+      },
+      "models": {
+        "text/chat": [
+          {
+            "id": "mistral-small-latest",
+            "reasoning": false,
+            "context_length": 262144,
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true
+          },
+          {
+            "id": "codestral-latest",
+            "reasoning": false,
+            "context_length": 256000,
+            "input_modalities": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "tools": true
+          }
+        ]
+      }
+    }
+  }
+}
